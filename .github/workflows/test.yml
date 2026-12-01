@@ -1,0 +1,241 @@
+name: Self-test
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: shellcheck scripts/install.sh
+
+  install:
+    name: ${{ matrix.os }} / ${{ matrix.version }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, macos-15-intel, windows-latest, windows-11-arm]
+        version: ['0.3.4', latest]
+        include:
+          - os: ubuntu-latest
+            version: v0.3.4
+    steps:
+      - name: Record the job's start
+        run: echo "JOB_START=$(date '+%Y-%m-%d %H:%M:%S')" >>"$GITHUB_ENV"
+
+      - uses: actions/checkout@v7
+
+      - id: setup
+        uses: ./
+        with:
+          version: ${{ matrix.version }}
+
+      - name: Check the version and path
+        env:
+          WANT: ${{ matrix.version }}
+          OUT_VERSION: ${{ steps.setup.outputs.version }}
+          OUT_PATH: ${{ steps.setup.outputs.path }}
+        run: |
+          reported=$(witr --version | tr -d '\r')
+          echo "$reported"
+          case $reported in
+            "witr v$OUT_VERSION "*) ;;
+            *) echo "::error::the version output ($OUT_VERSION) doesn't match witr --version"; exit 1 ;;
+          esac
+          if [ "$WANT" = latest ]; then
+            url=$(curl -fsSIL -o /dev/null -w '%{url_effective}' https://github.com/pranshuparmar/witr/releases/latest)
+            WANT=${url##*/}
+          fi
+          if [ "$OUT_VERSION" != "${WANT#v}" ]; then
+            echo "::error::expected ${WANT#v}, installed $OUT_VERSION"; exit 1
+          fi
+          dir=$OUT_PATH exe=witr
+          if [ "$RUNNER_OS" = Windows ]; then
+            dir=$(cygpath -u "$OUT_PATH") exe=witr.exe
+          fi
+          [ -x "$dir/$exe" ] || { echo "::error::$exe isn't in the path output ($OUT_PATH)"; exit 1; }
+          on_path=$(cd "$(dirname "$(command -v witr)")" && pwd -P)
+          [ "$on_path" = "$(cd "$dir" && pwd -P)" ] || { echo "::error::witr on PATH is in $on_path, not $OUT_PATH"; exit 1; }
+
+      - name: Explain a listener
+        run: |
+          py=python3
+          [ "$RUNNER_OS" = Windows ] && py=python
+          "$py" -m http.server 8765 --bind 127.0.0.1 >/dev/null 2>&1 &
+          server=$!
+          for _ in $(seq 30); do curl -fs -o /dev/null http://127.0.0.1:8765/ && break; sleep 1; done
+          set +e
+          out=$(witr --port 8765 --short 2>&1)
+          code=$?
+          set -e
+          kill "$server" || true
+          echo "$out"
+          echo "exit code $code"
+          case $code in
+            0 | 1 | 6) ;;
+            *) echo "::error::witr --port 8765 exited $code"; exit 1 ;;
+          esac
+          grep -qi python <<<"$out" || { echo "::error::witr --port 8765 didn't name the Python server"; exit 1; }
+
+      - name: Reject a bad checksum
+        run: |
+          tmp=$RUNNER_TEMP
+          [ "$RUNNER_OS" = Windows ] && tmp=$(cygpath -u "$RUNNER_TEMP")
+          # A release whose every asset is junk: the real SHA256SUMS can't match.
+          mirror=$tmp/mirror
+          mkdir -p "$mirror/v0.3.4"
+          curl -fsSL -o "$mirror/v0.3.4/SHA256SUMS" https://github.com/pranshuparmar/witr/releases/download/v0.3.4/SHA256SUMS
+          awk '{ print $2 }' "$mirror/v0.3.4/SHA256SUMS" | tr -d '\r' | while read -r asset; do
+            echo 'not witr' >"$mirror/v0.3.4/$asset"
+          done
+          py=python3
+          [ "$RUNNER_OS" = Windows ] && py=python
+          "$py" -m http.server 8766 --bind 127.0.0.1 --directory "$mirror" >/dev/null 2>&1 &
+          server=$!
+          for _ in $(seq 30); do curl -fs -o /dev/null http://127.0.0.1:8766/ && break; sleep 1; done
+          : >"$tmp/bad-path"
+          : >"$tmp/bad-output"
+          set +e
+          out=$(SETUP_WITR_BASE_URL=http://127.0.0.1:8766 WITR_VERSION=0.3.4 \
+            GITHUB_PATH=$tmp/bad-path GITHUB_OUTPUT=$tmp/bad-output \
+            bash scripts/install.sh 2>&1)
+          code=$?
+          set -e
+          kill "$server" || true
+          # Shown without the leading :: so the expected error isn't an annotation.
+          sed 's/^::/(expected) /' <<<"$out"
+          [ "$code" -ne 0 ] || { echo "::error::a bad checksum was accepted"; exit 1; }
+          grep -q 'checksum mismatch' <<<"$out" || { echo "::error::a bad checksum failed for another reason"; exit 1; }
+          if [ -s "$tmp/bad-path" ] || [ -s "$tmp/bad-output" ]; then
+            echo "::error::a failed install still wrote to PATH or the outputs"; exit 1
+          fi
+
+      - name: Install with macOS's own bash 3.2
+        if: runner.os == 'macOS'
+        run: |
+          /bin/bash --version | head -n 1
+          : >"$RUNNER_TEMP/bash32-path"
+          : >"$RUNNER_TEMP/bash32-output"
+          WITR_VERSION=0.3.4 GITHUB_PATH=$RUNNER_TEMP/bash32-path GITHUB_OUTPUT=$RUNNER_TEMP/bash32-output \
+            /bin/bash scripts/install.sh
+          grep -qx 'version=0.3.4' "$RUNNER_TEMP/bash32-output"
+
+      - name: Check the README's recipes
+        id: recipes
+        env:
+          OUT_VERSION: ${{ steps.setup.outputs.version }}
+        run: |
+          # witr all came with 0.4.0.
+          IFS=. read -r major minor _ <<<"$OUT_VERSION"
+          if [ "$major" -eq 0 ] && [ "$minor" -lt 4 ]; then
+            echo "witr $OUT_VERSION has no witr all; skipped"
+            exit 0
+          fi
+          sleep 600 >/dev/null 2>&1 &
+          leftover=$!
+          set +e
+          out=$(witr all --user "$(id -un)" --since "$JOB_START" --short 2>&1)
+          code=$?
+          set -e
+          echo "$out"
+          [ "$code" -eq 0 ] || { echo "::error::witr all --user --since exited $code"; exit 1; }
+          grep -q 'sleep' <<<"$out" || { echo "::error::witr all --since didn't list the leftover sleep"; exit 1; }
+          kill "$leftover" || true
+          witr all --json >witr-snapshot.json
+          py=python3
+          [ "$RUNNER_OS" = Windows ] && py=python
+          "$py" -c 'import json, sys; d = json.load(open(sys.argv[1])); assert d["Processes"], "no processes"; print(len(d["Processes"]), "processes")' witr-snapshot.json
+          echo "snapshot=true" >>"$GITHUB_OUTPUT"
+
+      - if: steps.recipes.outputs.snapshot == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: witr-snapshot-${{ matrix.os }}-${{ matrix.version }}
+          path: witr-snapshot.json
+          retention-days: 1
+
+      # Shows what a user without root sees of another user's listener, for the
+      # README's notes. It reports and never fails.
+      - name: Report another user's listener
+        if: runner.os != 'Windows'
+        env:
+          OUT_VERSION: ${{ steps.setup.outputs.version }}
+        run: |
+          {
+            echo "### $RUNNER_OS $RUNNER_ARCH, witr $OUT_VERSION"
+            [ "$RUNNER_OS" = macOS ] && echo "macOS $(sw_vers -productVersion)"
+            echo
+          } >>"$GITHUB_STEP_SUMMARY"
+          sudo python3 -m http.server 8767 --bind 127.0.0.1 >/dev/null 2>&1 &
+          for _ in $(seq 30); do curl -fs -o /dev/null http://127.0.0.1:8767/ && break; sleep 1; done
+          witr=$(command -v witr)
+          for run in "witr" "sudo witr"; do
+            set +e
+            if [ "$run" = witr ]; then out=$("$witr" --port 8767 2>&1); else out=$(sudo "$witr" --port 8767 2>&1); fi
+            code=$?
+            set -e
+            echo "== $run --port 8767: exit $code"
+            echo "$out"
+            printf '**%s --port 8767** (root listener): exit %s\n\n```\n%s\n```\n\n' "$run" "$code" "$out" >>"$GITHUB_STEP_SUMMARY"
+          done
+          sudo pkill -f 'http.server 8767' || true
+
+  service-container:
+    name: service container / ${{ matrix.version }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        version: ['0.3.4', latest]
+    services:
+      web:
+        image: nginx:alpine
+        ports:
+          - 8080:80
+    steps:
+      - uses: actions/checkout@v7
+
+      - id: setup
+        uses: ./
+        with:
+          version: ${{ matrix.version }}
+
+      - name: Explain the service container's port with sudo
+        run: |
+          for _ in $(seq 30); do curl -fs -o /dev/null http://127.0.0.1:8080/ && break; sleep 1; done
+          set +e
+          out=$(sudo "$(command -v witr)" --port 8080 2>&1)
+          code=$?
+          set -e
+          echo "$out"
+          echo "exit code $code"
+          case $code in
+            0 | 1 | 6) ;;
+            *) echo "::error::sudo witr --port 8080 exited $code"; exit 1 ;;
+          esac
+          grep -qi nginx <<<"$out" || { echo "::error::sudo witr --port 8080 didn't name the nginx container"; exit 1; }
+
+      # For the README's notes on service containers. It reports and never fails.
+      - name: Report the port without root
+        env:
+          OUT_VERSION: ${{ steps.setup.outputs.version }}
+        run: |
+          set +e
+          out=$(witr --port 8080 2>&1)
+          code=$?
+          set -e
+          echo "$out"
+          echo "exit code $code"
+          printf '### witr %s --port 8080 without root: exit %s\n\n```\n%s\n```\n' \
+            "$OUT_VERSION" "$code" "$out" >>"$GITHUB_STEP_SUMMARY"

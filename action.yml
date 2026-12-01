@@ -1,0 +1,33 @@
+name: Setup witr
+description: Install witr ("Why Is This Running?") on Linux, macOS and Windows runners, checked against the release's checksums.
+branding:
+  icon: search
+  color: blue
+
+inputs:
+  version:
+    description: The witr release to install, such as 0.4.0 or v0.4.0, or latest.
+    required: false
+    default: latest
+  token:
+    description: A token for looking up the latest release through the GitHub API without its anonymous rate limits. Only sent to github.com.
+    required: false
+    default: ${{ github.token }}
+
+outputs:
+  version:
+    description: The installed version as witr reports it, without the v (such as 0.4.0).
+    value: ${{ steps.install.outputs.version }}
+  path:
+    description: The folder that holds the witr binary, which is added to PATH.
+    value: ${{ steps.install.outputs.path }}
+
+runs:
+  using: composite
+  steps:
+    - id: install
+      shell: bash
+      env:
+        WITR_VERSION: ${{ inputs.version }}
+        WITR_TOKEN: ${{ inputs.token }}
+      run: bash "$GITHUB_ACTION_PATH/scripts/install.sh"
