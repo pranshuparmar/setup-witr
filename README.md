@@ -1,10 +1,49 @@
 # setup-witr
 
-A GitHub Action that installs [witr](https://github.com/pranshuparmar/witr) ("Why Is This Running?") on Linux, macOS and Windows runners.
+A GitHub Action that installs [witr](https://github.com/pranshuparmar/witr) ("Why Is This Running?") on Linux, macOS and Windows runners, and a companion action that reports what a job left running.
 
 witr explains why a process is running: given a port, a process name, a PID, a file or a container, it names what started it and what keeps it running (a service, a container, a shell, cron, a process manager) and warns about anything unusual. In CI that answers questions like "what is already on port 5432?" or "what did this job leave behind?" in one command.
 
-The action downloads the witr release you choose, checks it against the release's `SHA256SUMS`, and adds it to `PATH`. It only installs: it never runs witr itself.
+The setup action downloads the witr release you choose, checks it against the release's `SHA256SUMS` and, where the release has them, its build attestations, and adds it to `PATH`. It only installs: it never runs witr itself.
+
+## What it looks like
+
+A job with an nginx service container on port 8080, asking witr what holds the port, without root:
+
+```yaml
+    services:
+      web:
+        image: nginx:alpine
+        ports:
+          - 8080:80
+    steps:
+      - uses: pranshuparmar/setup-witr@v1
+      - run: witr --port 8080 || true
+```
+
+From a run on `ubuntu-latest`:
+
+```
+Target      : nginx
+
+Process     : nginx (pid 2126) {forked}
+User        : root
+Security    : AppArmor docker-default (enforce)
+Container   : docker: c88a0e80dab345e0810ec5ee21d59599_nginxalpine_dfe7a6 (id 4acdb6f027f9)
+Image       : nginx:alpine
+Published   : 0.0.0.0:8080->80/tcp, [::]:8080->80/tcp
+Command     : nginx: master process nginx -g daemon off;
+Started     : just now (Tue 2026-12-01 12:38:03 +00:00)
+
+Why It Exists :
+  systemd (pid 1) → ? (original parent exited) → containerd-shim-runc-v2 (pid 2103) → nginx (pid 2126)
+
+Source      : docker (container)
+
+Warnings    :
+  • Process is running as root
+  • Container has no healthcheck configured
+```
 
 ## Usage
 
@@ -22,12 +61,15 @@ To pin a release:
       version: 0.4.0
 ```
 
+Make it the job's first step if you'll use the [report](#the-report-action): the report counts what the job started from when setup-witr ran.
+
 ### Inputs
 
 | Input | Default | Description |
 |---|---|---|
 | `version` | `latest` | The witr release to install: `0.4.0`, `v0.4.0` or `latest`. |
-| `token` | `${{ github.token }}` | Used only to look up the latest release through the GitHub API, which limits anonymous calls. It's sent only to api.github.com, and only from workflows on github.com. |
+| `attestation` | `auto` | Whether to check the download against the release's [build attestations](#checksums-and-attestations). `auto` checks when the release has them and the GitHub CLI is installed, `required` fails unless the check passes, `skip` doesn't check. |
+| `token` | `${{ github.token }}` | Used for the GitHub API: looking up the latest release and its attestations, which the API limits for anonymous calls. It's sent only to github.com, and only from workflows on github.com. |
 
 ### Outputs
 
@@ -44,7 +86,52 @@ To pin a release:
 | macOS | ✓ | ✓ |
 | Windows | ✓ | ✓ |
 
-On self-hosted runners and in container jobs the machine needs `bash` and `curl`, plus `sha256sum` or `shasum` (and `unzip` on Windows, which Git for Windows includes). Nothing is cached between jobs: each run downloads the binary again, under 10 MB.
+On self-hosted runners and in container jobs the machine needs `bash` and `curl`, plus `sha256sum` or `shasum` (and `unzip` on Windows, which Git for Windows includes). Checking attestations also needs the GitHub CLI, which GitHub's hosted runners have. Nothing is cached between jobs: each run downloads the binary again.
+
+GitHub has no FreeBSD runners. To use witr in a FreeBSD VM, see [Use witr on FreeBSD](#use-witr-on-freebsd).
+
+## The report action
+
+`pranshuparmar/setup-witr/report` puts what witr finds into the job summary, on the run's page, and can fail the job on it. Add it as the job's last step, after setup-witr:
+
+```yaml
+steps:
+  - uses: pranshuparmar/setup-witr@v1
+
+  # ... the job's own steps ...
+
+  - uses: pranshuparmar/setup-witr/report@v1
+    if: always()
+    with:
+      ports: 5432 6379
+      fail-on: listening
+```
+
+The summary has:
+
+- **Ports:** witr's explanation of each port in `ports`: what holds it and what started that, or that it's free.
+- **Left running:** every process the runner's user started since setup-witr ran that is still running, and which of them are listening on a port (witr 0.4.0 or later). The report leaves out its own step's processes. Use it on self-hosted runners, where whatever a job leaves running gets in the way of the next job.
+
+It only reads: it never stops anything and never runs witr with sudo.
+
+### Report inputs
+
+| Input | Default | Description |
+|---|---|---|
+| `ports` | | Ports to explain, separated by spaces or commas. |
+| `left-running` | `true` | Whether to list what the job left running. Needs witr 0.4.0 or later; with an older witr the report says so and goes on. |
+| `user` | the runner's user | Whose processes count as the job's: a user name, or `all`. |
+| `since` | when setup-witr ran | Where "left running" starts from: a duration (`90m`) or a local time (`2026-12-01 10:00`). |
+| `fail-on` | | Fail the step when any of these hold, separated by spaces or commas. `left-running`: something the job started is still running. `listening`: something it started is still listening on a port. `busy`: a port in `ports` is in use. `warnings`: witr has warnings for a port in `ports`. Empty never fails. |
+
+### Report outputs
+
+| Output | Description |
+|---|---|
+| `busy` | How many of the ports checked are in use. Empty when no ports were given. |
+| `warnings` | How many of the ports checked witr has warnings for. |
+| `left-running` | How many processes the job started are still running. Empty when not checked. |
+| `listening` | How many of those are listening on a port. |
 
 ## Recipes
 
@@ -64,26 +151,52 @@ When tests fail with "address already in use", ask witr who holds the port. The 
     run: witr --port 5432 || true
 ```
 
-`witr --port 5432 --port 6379` explains several ports at once.
+`witr --port 5432 --port 6379` explains several ports at once. To have the answer on the run's page instead of in the step's log, write it to the job summary:
+
+```yaml
+  - name: Explain the database port
+    if: failure()
+    run: |
+      {
+        echo '### What holds port 5432'
+        echo '```'
+        witr --port 5432 2>&1 || true
+        echo '```'
+      } >> "$GITHUB_STEP_SUMMARY"
+```
+
+The [report](#the-report-action) does the same for every port in `ports`.
+
+### Stop early when a port is already taken
+
+On a self-hosted runner, a server left over from an earlier job can hold the port the tests need. Check at the start of the job, so it fails at once with witr's explanation of what holds the port, instead of partway through the tests:
+
+```yaml
+  - uses: pranshuparmar/setup-witr@v1
+
+  - uses: pranshuparmar/setup-witr/report@v1
+    with:
+      ports: 5432
+      left-running: false
+      fail-on: busy
+```
 
 ### List what the job left running
 
-On self-hosted runners, which aren't thrown away after each job, servers and watchers a job starts can outlive it and get in the way of the next one. Record when the job starts, then list what the runner's user started since and is still running (witr 0.4.0 or later):
+On self-hosted runners, which aren't thrown away after each job, servers and watchers a job starts can outlive it and get in the way of the next one. The [report](#the-report-action) lists them, and `fail-on: left-running` (or `listening`, for servers only) fails the job until they're cleaned up (witr 0.4.0 or later):
 
 ```yaml
-  - name: Record the job's start
-    run: echo "JOB_START=$(date '+%Y-%m-%d %H:%M:%S')" >> "$GITHUB_ENV"
-
   - uses: pranshuparmar/setup-witr@v1
 
   # ... the job's own steps ...
 
-  - name: List what the job left running
+  - uses: pranshuparmar/setup-witr/report@v1
     if: always()
-    run: witr all --user "$(id -un)" --since "$JOB_START" --short
+    with:
+      fail-on: left-running
 ```
 
-The list includes the shell running that last step. `--summary` instead of `--short` groups the processes by what keeps them running.
+In a plain step, `witr all --user "$(id -un)" --since 30m --short` lists the same over the last 30 minutes, including the shell running that step.
 
 ### Keep a record of what ran
 
@@ -113,6 +226,37 @@ Without root, witr can't see what other users' processes have open, so for a por
 
 Give sudo the full path: sudo replaces `PATH` with a fixed list that doesn't include the folder witr was installed in, so `sudo witr` says "command not found". The same works on macOS runners. The recipes above take it too, for example `sudo "$(command -v witr)" all --json`.
 
+### Use witr on FreeBSD
+
+GitHub has no FreeBSD runners, so FreeBSD jobs run in a virtual machine on a Linux runner, for example with [vmactions/freebsd-vm](https://github.com/vmactions/freebsd-vm). Steps that use an action, setup-witr included, run on the Linux runner rather than in the VM, so install witr in the VM's script instead. witr's releases include FreeBSD binaries for x64 and ARM64, and `uname -m` picks the right one:
+
+```yaml
+  freebsd:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: vmactions/freebsd-vm@v1
+        with:
+          run: |
+            set -e
+            url=https://github.com/pranshuparmar/witr/releases/latest/download
+            asset=witr-freebsd-$(uname -m)
+            fetch -q -o /tmp/witr "$url/$asset"
+            fetch -q -o /tmp/SHA256SUMS "$url/SHA256SUMS"
+            want=$(awk -v a="$asset" '$2 == a { print $1 }' /tmp/SHA256SUMS)
+            if [ -z "$want" ] || [ "$(sha256 -q /tmp/witr)" != "$want" ]; then
+              echo "$asset doesn't match the release's SHA256SUMS" >&2
+              exit 1
+            fi
+            install -m 755 /tmp/witr /usr/local/bin/witr
+
+            # ... the job's own commands ...
+            witr --port 5432 || true
+```
+
+To pin a release, change `releases/latest/download` to `releases/download/v0.4.0`. The script runs as root in the VM, so witr sees every process without sudo. The download is checked against `SHA256SUMS` only, not against [attestations](#checksums-and-attestations).
+
 ## Notes
 
 ### Exit codes
@@ -129,12 +273,12 @@ witr exits with a code that says what it found, and anything but 0 fails a step:
 | 5 | Internal error |
 | 6 | Found, but what started it can't be traced |
 
-`witr all` exits 0 whenever it ran. When witr is there to explain rather than to judge, add `|| true` in bash, or `continue-on-error: true` to the step in any shell. In PowerShell, Windows' default shell, `|| true` doesn't work. Details are in [witr's exit codes](https://github.com/pranshuparmar/witr#81-exit-codes).
+`witr all` exits 0 whenever it ran. When witr is there to explain rather than to judge, add `|| true` in bash, or `continue-on-error: true` to the step in any shell. In PowerShell, Windows' default shell, `|| true` doesn't work. Details are in [witr's exit codes](https://github.com/pranshuparmar/witr#81-exit-codes). The report action fails only on what `fail-on` names.
 
 ### Secrets
 
 - Never use `--env` in CI. It prints processes' environment variables, where tokens and passwords usually live.
-- Command lines can hold secrets too, when a tool takes a token as an argument. GitHub masks registered secrets in the job's log, but not in uploaded artifacts, so a snapshot keeps them in full. Pass secrets through environment variables or files rather than arguments, or don't upload a snapshot from jobs that handle them.
+- Command lines can hold secrets too, when a tool takes a token as an argument. GitHub masks registered secrets in the job's log, but not in uploaded artifacts, so a snapshot keeps them in full. The report's port explanations put command lines in the job summary, which anyone who can see the run can read. Pass secrets through environment variables or files rather than arguments, or don't snapshot or report ports in jobs that handle them.
 
 ### Container jobs
 
@@ -142,19 +286,25 @@ In a job that runs inside a container (`container:`), witr runs in that containe
 
 ### Service containers
 
-A port published by a service container is held on the runner by Docker's `docker-proxy`, which runs as root; witr explains it as the container behind it. With `sudo` it can also show the container's own processes. Without root, witr 0.4.0 and later still name the container, through the `docker` command, which the runner's user can use on GitHub's runners.
+A port published by a service container is held on the runner by Docker's `docker-proxy`, which runs as root. witr explains it as the container behind it, with or without sudo: the container's name, image, published ports and main process. Without root that takes the `docker` command, which the runner's user can use on GitHub's runners; sudo adds details such as the working directory. Most service images run as root and have no healthcheck, and witr warns about both, so expect exit code 1, and expect `fail-on: warnings` to fail on them.
 
 ### macOS
 
-On macOS 27 and later, the system hides every other user's sockets from witr unless it runs as root. There, a port that none of your own processes uses says "other users' sockets are hidden from witr" and exits 3; run witr with sudo, as above, to see it.
+GitHub's macOS runners run macOS 26 (`macos-latest`) and macOS 15 (`macos-15-intel`) as of December 2026. There witr sees other users' listeners without root; only details such as a root process's working directory need sudo.
 
-### Checksums
+macOS 27 and later hide every other user's sockets from witr unless it runs as root. There, a port that none of your own processes uses says "other users' sockets are hidden from witr" and exits 3; run witr with sudo, as above, to see it.
 
-The download is checked against the `SHA256SUMS` file published with the same release, so a corrupt or altered download fails the step and nothing is installed. Since both come from the same place, the check can't catch a release that was itself tampered with. To pin this action exactly, use a commit SHA instead of `@v1`.
+### Checksums and attestations
+
+The download is checked against the `SHA256SUMS` file published with the same release, so a corrupt or altered download fails the step and nothing is installed. On its own that can't catch a release that was itself tampered with, since both come from the same place.
+
+Build attestations close that gap: GitHub's signed record that a file was built by the witr repository's own release workflow. When a release has them, the setup action checks the download with `gh attestation verify` before installing it. Releases without them, including 0.3.4, are checked against `SHA256SUMS` only; `attestation: required` refuses those.
+
+To pin this action itself exactly, use a commit SHA instead of `@v1`.
 
 ## Versions
 
-`@v1` follows the latest 1.x release of this action. `@v1.0.0` or a commit SHA pins it. The action's version and witr's version are separate: `version:` chooses witr's.
+`@v1` follows the latest 1.x release of this action, for both `setup-witr` and `setup-witr/report`. `@v1.0.0` or a commit SHA pins it. The action's version and witr's version are separate: `version:` chooses witr's.
 
 ## License
 

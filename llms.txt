@@ -1,0 +1,14 @@
+# setup-witr
+
+> GitHub Actions for witr ("Why Is This Running?"). `uses: pranshuparmar/setup-witr@v1` installs witr on Linux, macOS and Windows runners, x64 and ARM64, checked against the release's SHA256SUMS and, where the release has them, its build attestations. `uses: pranshuparmar/setup-witr/report@v1` then puts what holds chosen ports and what the job left running into the job summary, and can fail the job on them.
+
+## Docs
+
+- [README](https://raw.githubusercontent.com/pranshuparmar/setup-witr/main/README.md): usage, inputs and outputs of both actions, and recipes: explaining a busy port when a step fails, stopping early when a port is taken, listing what a job left running, keeping a snapshot of every process, running witr with sudo, and installing witr in a FreeBSD VM, since GitHub has no FreeBSD runners; notes on exit codes, secrets, container jobs, service containers, macOS, checksums and attestations.
+- [action.yml](https://raw.githubusercontent.com/pranshuparmar/setup-witr/main/action.yml): the setup action's inputs (`version`, `attestation`, `token`) and outputs (`version`, `path`).
+- [report/action.yml](https://raw.githubusercontent.com/pranshuparmar/setup-witr/main/report/action.yml): the report action's inputs (`ports`, `left-running`, `user`, `since`, `fail-on`) and outputs (`busy`, `warnings`, `left-running`, `listening`).
+
+## Optional
+
+- [witr](https://raw.githubusercontent.com/pranshuparmar/witr/main/llms.txt): witr's own llms.txt, covering the CLI, its flags, exit codes and JSON output.
+- [License](https://raw.githubusercontent.com/pranshuparmar/setup-witr/main/LICENSE): Apache License 2.0.

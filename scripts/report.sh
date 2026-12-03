@@ -1,0 +1,259 @@
+#!/usr/bin/env bash
+# Reports, in the job summary and the log, what holds the ports asked about
+# and what the job started that is still running, then fails the step on
+# whatever fail-on names. It only reads: it never stops anything, and never
+# runs witr with sudo.
+#
+# Inputs come from the environment:
+#   WITR_PORTS         ports to explain, separated by spaces or commas
+#   WITR_LEFT_RUNNING  true (the default) or false: list what the job left running
+#   WITR_USER          whose processes count: the runner's user when empty, a name, or all
+#   WITR_SINCE         when the job's processes start from: a duration or a local
+#                      time; when empty, the time setup-witr recorded
+#   WITR_FAIL_ON       left-running, listening, busy, warnings, separated by spaces or commas
+set -euo pipefail
+# shellcheck source=scripts/lib.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+
+[ -n "${GITHUB_OUTPUT:-}" ] || fail "GITHUB_OUTPUT isn't set: run this as a step of a GitHub Actions workflow"
+summary=${GITHUB_STEP_SUMMARY:-/dev/null}
+command -v witr >/dev/null 2>&1 || fail "witr isn't on PATH: add pranshuparmar/setup-witr to the job before the report"
+
+words() {
+  printf '%s' "$1" | tr ',' ' '
+}
+
+fail_on=' '
+for c in $(words "${WITR_FAIL_ON:-}"); do
+  c=$(lower "$c")
+  case $c in
+    left-running | listening | busy | warnings) fail_on="$fail_on$c " ;;
+    *) fail "invalid fail-on '$c': use left-running, listening, busy or warnings" ;;
+  esac
+done
+wants() {
+  case $fail_on in
+    *" $1 "*) return 0 ;;
+  esac
+  return 1
+}
+
+ports=''
+for p in $(words "${WITR_PORTS:-}"); do
+  if ! [[ $p =~ ^[0-9]+$ ]] || [ "$p" -lt 1 ] || [ "$p" -gt 65535 ]; then
+    fail "invalid port '$p' in ports"
+  fi
+  ports="$ports $p"
+done
+if { wants busy || wants warnings; } && [ -z "$ports" ]; then
+  fail "fail-on busy and warnings need ports to check"
+fi
+
+case $(lower "${WITR_LEFT_RUNNING:-true}") in
+  true) list_left=1 ;;
+  false) list_left=0 ;;
+  *) fail "invalid left-running '${WITR_LEFT_RUNNING:-}': use true or false" ;;
+esac
+if wants left-running || wants listening; then
+  list_left=1
+fi
+
+version=$(witr --version 2>/dev/null | tr -d '\r' | awk 'NR == 1 { sub(/^v/, "", $2); print $2 }')
+major=${version%%.*}
+minor=${version#*.}
+minor=${minor%%.*}
+has_all=0
+if [[ $major =~ ^[0-9]+$ ]] && [[ $minor =~ ^[0-9]+$ ]] && { [ "$major" -gt 0 ] || [ "$minor" -ge 4 ]; }; then
+  has_all=1
+fi
+
+# The summary is Markdown; witr's output goes in fences long enough that a
+# command line can't close them.
+md() {
+  printf '%s\n' "$@" >>"$summary"
+}
+block() {
+  md '````' "$1" '````' ''
+}
+
+pids() {
+  awk '{ s = $0; while (match(s, /\(pid [0-9]+\)/)) { print substr(s, RSTART + 5, RLENGTH - 6); s = substr(s, RSTART + RLENGTH) } }'
+}
+last_pid() {
+  awk '{ s = $0; p = ""; while (match(s, /\(pid [0-9]+\)/)) { p = substr(s, RSTART + 5, RLENGTH - 6); s = substr(s, RSTART + RLENGTH) } if (p != "") print p }'
+}
+count() {
+  printf '%s\n' "$1" | grep -c . || true
+}
+
+# The PIDs, as witr sees them, of this script and the processes above it.
+own_pids() {
+  local p=$$ top=$$
+  if [ "${RUNNER_OS:-}" = Windows ] && [ -r "/proc/$$/winpid" ]; then
+    # Windows sees each Git Bash process start from a short-lived copy of
+    # its parent, so Git Bash's own records link the shells; witr's chain
+    # takes over above the first of them.
+    while [ "$p" != 1 ] && [ -r "/proc/$p/winpid" ]; do
+      top=$(cat "/proc/$p/winpid")
+      echo "$top"
+      p=$(cat "/proc/$p/ppid" 2>/dev/null) || break
+    done
+  fi
+  witr --pid "$top" --short 2>/dev/null | tr -d '\r' | pids || true
+}
+verb() {
+  if [ "$1" = 1 ]; then echo is; else echo are; fi
+}
+# processes <n> [is]: "1 process is" or "3 processes are".
+processes() {
+  local s=es
+  [ "$1" = 1 ] && s=''
+  printf '%s process%s' "$1" "$s"
+  [ -z "${2:-}" ] || printf ' %s' "$(verb "$1")"
+}
+
+md "## witr report" ""
+
+busy='' warnings=''
+if [ -n "$ports" ]; then
+  busy=0 warnings=0
+  md "### Ports" ""
+  for p in $ports; do
+    set +e
+    out=$(witr --port "$p" 2>&1 | tr -d '\r')
+    code=$?
+    set -e
+    case $code in
+      0) state='in use' busy=$((busy + 1)) ;;
+      1 | 6) state='in use, with warnings' busy=$((busy + 1)) warnings=$((warnings + 1)) ;;
+      2) state='free' out=$(printf '%s\n' "$out" | head -n 1) ;;
+      3) state='in use by a process hidden from this user' busy=$((busy + 1)) ;;
+      *) state="not checked: witr exited $code" ;;
+    esac
+    echo "== Port $p: $state"
+    printf '%s\n' "$out"
+    md "#### Port $p: $state" ""
+    block "$out"
+  done
+fi
+
+left='' listening=''
+if [ "$list_left" = 1 ]; then
+  md "### Left running" ""
+  if [ "$has_all" = 0 ]; then
+    if wants left-running || wants listening; then
+      fail "fail-on left-running and listening need witr 0.4.0 or later; this job has witr $version"
+    fi
+    note="witr $version can't list what the job left running: that needs witr 0.4.0 or later."
+    echo "$note"
+    md "$note" ""
+  else
+    from="since ${WITR_SINCE:-}"
+    if [ -z "${WITR_SINCE:-}" ]; then
+      [ -n "${SETUP_WITR_STARTED:-}" ] ||
+        fail "no start time for what the job left running: add pranshuparmar/setup-witr earlier in the job, or set since"
+      from="since setup-witr ran"
+    fi
+    # A duration counts back from when witr starts, so it's worked out again
+    # for each call: one listing can take seconds.
+    since() {
+      if [ -n "${WITR_SINCE:-}" ]; then
+        printf '%s' "$WITR_SINCE"
+      else
+        printf '%ss' "$(($(date +%s) - SETUP_WITR_STARTED + 1))"
+      fi
+    }
+    who=${WITR_USER:-}
+    if [ -z "$who" ] && [ "${RUNNER_OS:-}" = Windows ]; then
+      # Git Bash names domain accounts DOMAIN+user; witr takes the bare name.
+      who=${USERNAME:-$(id -un)}
+      who=${who##*+}
+    fi
+    [ -n "$who" ] || who=$(id -un)
+    set -- all --short
+    if [ "$(lower "$who")" = all ]; then
+      whose="any user"
+    else
+      set -- "$@" --user "$who"
+      whose="$who"
+    fi
+
+    # witr writes to a file, not a pipe, so that nothing else this script
+    # starts is running while it lists.
+    lst=$(mktemp "$(temp_dir)/witr-report.XXXXXX")
+    errs=$(mktemp "$(temp_dir)/witr-report.XXXXXX")
+    trap 'rm -f "$lst" "$errs"' EXIT
+    set +e
+    witr "$@" --since "$(since)" >"$lst" 2>"$errs"
+    code=$?
+    set -e
+    if [ "$code" -ne 0 ]; then
+      cat "$errs" >&2
+      fail "witr all exited $code"
+    fi
+    all=$(tr -d '\r' <"$lst")
+
+    # This step's own shells are running too: this script's ancestors that
+    # started in the window, and whatever runs under them.
+    listed=" $(printf '%s\n' "$all" | last_pid | tr '\n' ' ') "
+    mine=' '
+    for p in $(own_pids); do
+      case $listed in
+        *" $p "*) mine="$mine$p " ;;
+      esac
+    done
+    theirs() {
+      awk -v mine="$mine" '{
+        s = $0; keep = 1
+        while (match(s, /\(pid [0-9]+\)/)) {
+          if (index(mine, " " substr(s, RSTART + 5, RLENGTH - 6) " ")) { keep = 0; break }
+          s = substr(s, RSTART + RLENGTH)
+        }
+        if (keep && $0 != "") print
+      }'
+    }
+
+    left_list=$(printf '%s\n' "$all" | theirs)
+    left=$(count "$left_list")
+    set +e
+    witr "$@" --listening --since "$(since)" >"$lst" 2>/dev/null
+    set -e
+    listening_list=$(tr -d '\r' <"$lst" | theirs)
+    listening=$(count "$listening_list")
+
+    echo "== Left running: $(processes "$left") started by $whose $from"
+    [ "$left" -eq 0 ] || printf '%s\n' "$left_list"
+    if [ "$left" -eq 0 ]; then
+      md "Nothing started by $whose $from is still running." ""
+    else
+      md "$(processes "$left") started by $whose $from, still running:" ""
+      block "$left_list"
+    fi
+    if [ "$listening" -gt 0 ]; then
+      echo "== Of those, listening on a port: $listening"
+      printf '%s\n' "$listening_list"
+      md "Of those, $(processes "$listening" is) listening on a port:" ""
+      block "$listening_list"
+    fi
+  fi
+fi
+
+{
+  echo "busy=$busy"
+  echo "warnings=$warnings"
+  echo "left-running=$left"
+  echo "listening=$listening"
+} >>"$GITHUB_OUTPUT"
+
+failed=0
+check() {
+  if wants "$1" && [ "${2:-0}" -gt 0 ]; then
+    annotate error "$3 (fail-on: $1)"
+    failed=1
+  fi
+}
+check left-running "$left" "$(processes "${left:-0}" is) still running from this job"
+check listening "$listening" "$(processes "${listening:-0}" is) still listening on a port from this job"
+check busy "$busy" "$busy of the ports checked $(verb "${busy:-0}") in use"
+check warnings "$warnings" "witr has warnings for $warnings of the ports checked"
+exit "$failed"

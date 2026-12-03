@@ -4,6 +4,10 @@ on:
   push:
   pull_request:
   workflow_dispatch:
+  # Weekly as well, since GitHub updates its runner images and witr releases
+  # without a push here.
+  schedule:
+    - cron: '17 5 * * 1'
 
 permissions:
   contents: read
@@ -17,7 +21,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - run: shellcheck scripts/install.sh
+      - run: shellcheck -x scripts/*.sh
 
   install:
     name: ${{ matrix.os }} / ${{ matrix.version }}
@@ -120,6 +124,77 @@ jobs:
           if [ -s "$tmp/bad-path" ] || [ -s "$tmp/bad-output" ]; then
             echo "::error::a failed install still wrote to PATH or the outputs"; exit 1
           fi
+
+      - name: Check build attestations
+        env:
+          WITR_TOKEN: ${{ github.token }}
+        run: |
+          tmp=$RUNNER_TEMP
+          [ "$RUNNER_OS" = Windows ] && tmp=$(cygpath -u "$RUNNER_TEMP")
+          # witr's releases have no attestations yet; gh's own files do.
+          file=$tmp/gh_checksums.txt
+          curl -fsSL -o "$file" https://github.com/cli/cli/releases/download/v2.106.0/gh_2.106.0_checksums.txt
+          if command -v gh >/dev/null 2>&1; then
+            WITR_ATTESTATION=required bash scripts/attest.sh "$file" cli/cli "gh's checksums"
+          else
+            echo "No GitHub CLI on this runner, so only the lookup is checked"
+            WITR_ATTESTATION=auto bash scripts/attest.sh "$file" cli/cli "gh's checksums" | sed 's/^::/(expected) /'
+          fi
+          # Expected failures print without the leading :: so they aren't annotations.
+          printf 'x' >>"$file"
+          set +e
+          out=$(WITR_ATTESTATION=required bash scripts/attest.sh "$file" cli/cli "a changed copy" 2>&1)
+          code=$?
+          set -e
+          sed 's/^::/(expected) /' <<<"$out"
+          [ "$code" -ne 0 ] || { echo "::error::a changed file passed the attestation check"; exit 1; }
+          : >"$tmp/att-path"
+          : >"$tmp/att-output"
+          set +e
+          out=$(WITR_VERSION=0.3.4 WITR_ATTESTATION=required GITHUB_PATH=$tmp/att-path GITHUB_OUTPUT=$tmp/att-output \
+            bash scripts/install.sh 2>&1)
+          code=$?
+          set -e
+          sed 's/^::/(expected) /' <<<"$out"
+          [ "$code" -ne 0 ] || { echo "::error::attestation: required installed a release without attestations"; exit 1; }
+          grep -q 'has no build attestations' <<<"$out" || { echo "::error::attestation: required failed for another reason"; exit 1; }
+
+      - name: Start a listener for the report
+        run: |
+          py=python3
+          [ "$RUNNER_OS" = Windows ] && py=python
+          "$py" -m http.server 8770 --bind 127.0.0.1 >/dev/null 2>&1 &
+          for _ in $(seq 30); do curl -fs -o /dev/null http://127.0.0.1:8770/ && break; sleep 1; done
+
+      - id: report
+        uses: ./report
+        with:
+          ports: 8770, 8779
+          left-running: false
+
+      - name: Check the report
+        env:
+          BUSY: ${{ steps.report.outputs.busy }}
+          LEFT: ${{ steps.report.outputs.left-running }}
+        run: |
+          [ "$BUSY" = 1 ] || { echo "::error::expected 1 of 2 ports in use, the report says '$BUSY'"; exit 1; }
+          [ -z "$LEFT" ] || { echo "::error::left-running: false still counted '$LEFT'"; exit 1; }
+          tmp=$RUNNER_TEMP
+          [ "$RUNNER_OS" = Windows ] && tmp=$(cygpath -u "$RUNNER_TEMP")
+          : >"$tmp/r-output"
+          set +e
+          out=$(WITR_PORTS=8770 WITR_LEFT_RUNNING=false WITR_FAIL_ON=busy GITHUB_OUTPUT=$tmp/r-output GITHUB_STEP_SUMMARY=/dev/null \
+            bash scripts/report.sh 2>&1)
+          code=$?
+          set -e
+          sed 's/^::/(expected) /' <<<"$out"
+          [ "$code" -ne 0 ] || { echo "::error::fail-on: busy didn't fail on a port in use"; exit 1; }
+          set +e
+          WITR_PORTS=8779 WITR_LEFT_RUNNING=false WITR_FAIL_ON=busy GITHUB_OUTPUT=$tmp/r-output GITHUB_STEP_SUMMARY=/dev/null \
+            bash scripts/report.sh >/dev/null 2>&1
+          code=$?
+          set -e
+          [ "$code" -eq 0 ] || { echo "::error::fail-on: busy failed on a free port"; exit 1; }
 
       - name: Install with macOS's own bash 3.2
         if: runner.os == 'macOS'
@@ -239,3 +314,183 @@ jobs:
           echo "exit code $code"
           printf '### witr %s --port 8080 without root: exit %s\n\n```\n%s\n```\n' \
             "$OUT_VERSION" "$code" "$out" >>"$GITHUB_STEP_SUMMARY"
+
+  container:
+    name: container job
+    runs-on: ubuntu-latest
+    container: node:24-bookworm
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: ./
+
+      - name: See only the container's processes
+        run: |
+          witr --version
+          set +e
+          out=$(witr --pid 1 --short 2>&1)
+          set -e
+          echo "$out"
+          grep -q 'tail' <<<"$out" || { echo "::error::PID 1 isn't the job container's own (tail)"; exit 1; }
+
+      - name: Explain a listener inside the container
+        run: |
+          node -e "require('http').createServer((q, s) => s.end('ok')).listen(8774, '127.0.0.1')" >/dev/null 2>&1 &
+          for _ in $(seq 30); do curl -fs -o /dev/null http://127.0.0.1:8774/ && break; sleep 1; done
+          set +e
+          out=$(witr --port 8774 --short 2>&1)
+          code=$?
+          set -e
+          echo "$out"
+          echo "exit code $code"
+          case $code in
+            0 | 1 | 6) ;;
+            *) echo "::error::witr --port 8774 exited $code"; exit 1 ;;
+          esac
+          grep -q node <<<"$out" || { echo "::error::witr --port 8774 didn't name the node server"; exit 1; }
+
+      - id: report
+        uses: ./report
+        with:
+          ports: 8774
+          left-running: false
+
+      - if: steps.report.outputs.busy != '1'
+        run: |
+          echo "::error::the report in a container job didn't find port 8774 in use"
+          exit 1
+
+  # GitHub has no FreeBSD runners, so the README's FreeBSD recipe installs
+  # witr inside a FreeBSD VM. The install lines here are the recipe's, as
+  # written; the checks after them are this job's own.
+  freebsd:
+    name: FreeBSD VM recipe
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: vmactions/freebsd-vm@v1
+        with:
+          run: |
+            set -e
+            url=https://github.com/pranshuparmar/witr/releases/latest/download
+            asset=witr-freebsd-$(uname -m)
+            fetch -q -o /tmp/witr "$url/$asset"
+            fetch -q -o /tmp/SHA256SUMS "$url/SHA256SUMS"
+            want=$(awk -v a="$asset" '$2 == a { print $1 }' /tmp/SHA256SUMS)
+            if [ -z "$want" ] || [ "$(sha256 -q /tmp/witr)" != "$want" ]; then
+              echo "$asset doesn't match the release's SHA256SUMS" >&2
+              exit 1
+            fi
+            install -m 755 /tmp/witr /usr/local/bin/witr
+
+            freebsd-version
+            witr --version
+            # The README says the script runs as root.
+            [ "$(id -u)" = 0 ] || { echo "::error::the VM's script runs as $(id -un), not root"; exit 1; }
+
+            out=$(witr --pid $$ --short 2>&1) || true
+            echo "$out"
+            echo "$out" | grep -q "pid $$[^0-9]" || { echo "::error::witr --pid didn't trace the script's own shell"; exit 1; }
+
+            nc -l 8775 >/dev/null 2>&1 &
+            for i in 1 2 3 4 5 6 7 8 9 10; do
+              sockstat -l -p 8775 | grep -q nc && break
+              sleep 1
+            done
+            code=0
+            out=$(witr --port 8775 --short 2>&1) || code=$?
+            echo "$out"
+            echo "exit code $code"
+            kill $! || true
+            case $code in
+              0 | 1 | 6) ;;
+              *) echo "::error::witr --port 8775 exited $code"; exit 1 ;;
+            esac
+            echo "$out" | grep -q nc || { echo "::error::witr --port 8775 didn't name the nc listener"; exit 1; }
+
+  # The report's list of what a job left running needs witr all, from 0.4.0.
+  # Until that's released, and to catch changes before a release, this job
+  # builds witr's staging branch.
+  report-staging:
+    name: report with witr staging / ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v7
+
+      # Installs a release and records when the job's own work starts.
+      - uses: ./
+
+      - uses: actions/checkout@v7
+        with:
+          repository: pranshuparmar/witr
+          ref: staging
+          path: witr-src
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: witr-src/go.mod
+          cache: false
+
+      - name: Build witr from staging
+        run: |
+          dir=$RUNNER_TEMP/witr-staging exe=witr
+          if [ "$RUNNER_OS" = Windows ]; then
+            dir=$(cygpath -u "$RUNNER_TEMP")/witr-staging exe=witr.exe
+          fi
+          (cd witr-src && go build -o "$dir/$exe" ./cmd/witr)
+          "$dir/$exe" --version
+          native=$dir
+          [ "$RUNNER_OS" = Windows ] && native=$(cygpath -w "$dir")
+          echo "$native" >>"$GITHUB_PATH"
+
+      - name: Leave processes running
+        run: |
+          py=python3
+          [ "$RUNNER_OS" = Windows ] && py=python
+          sleep 900 >/dev/null 2>&1 &
+          "$py" -m http.server 8773 --bind 127.0.0.1 >/dev/null 2>&1 &
+          for _ in $(seq 30); do curl -fs -o /dev/null http://127.0.0.1:8773/ && break; sleep 1; done
+
+      - id: report
+        uses: ./report
+        with:
+          ports: 8773
+
+      - name: Check what the report found
+        env:
+          BUSY: ${{ steps.report.outputs.busy }}
+          LEFT: ${{ steps.report.outputs.left-running }}
+          LISTENING: ${{ steps.report.outputs.listening }}
+        run: |
+          witr --version
+          echo "busy=$BUSY left-running=$LEFT listening=$LISTENING"
+          [ "$BUSY" = 1 ] || { echo "::error::expected port 8773 in use, the report says '$BUSY'"; exit 1; }
+          [ "${LEFT:-0}" -ge 2 ] || { echo "::error::expected the sleep and the server left running, the report says '$LEFT'"; exit 1; }
+          [ "${LISTENING:-0}" -ge 1 ] || { echo "::error::expected the server listening, the report says '$LISTENING'"; exit 1; }
+
+      - name: Check that the report leaves out its own step
+        run: |
+          tmp=$RUNNER_TEMP
+          [ "$RUNNER_OS" = Windows ] && tmp=$(cygpath -u "$RUNNER_TEMP")
+          self=$$
+          [ "$RUNNER_OS" = Windows ] && self=$(cat "/proc/$$/winpid")
+          : >"$tmp/s-output"
+          out=$(GITHUB_OUTPUT=$tmp/s-output GITHUB_STEP_SUMMARY=/dev/null bash scripts/report.sh 2>&1)
+          echo "$out"
+          grep -q 'sleep' <<<"$out" || { echo "::error::the report didn't list the leftover sleep"; exit 1; }
+          grep -qi 'python' <<<"$out" || { echo "::error::the report didn't list the leftover server"; exit 1; }
+          if grep -q "(pid $self)" <<<"$out"; then
+            echo "::error::the report listed the shell running it (pid $self)"
+            exit 1
+          fi
+          set +e
+          out=$(WITR_FAIL_ON=listening GITHUB_OUTPUT=$tmp/s-output GITHUB_STEP_SUMMARY=/dev/null bash scripts/report.sh 2>&1)
+          code=$?
+          set -e
+          sed 's/^::/(expected) /' <<<"$out" | tail -n 2
+          [ "$code" -ne 0 ] || { echo "::error::fail-on: listening didn't fail with a server left running"; exit 1; }

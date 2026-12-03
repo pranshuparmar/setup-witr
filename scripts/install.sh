@@ -1,61 +1,32 @@
 #!/usr/bin/env bash
 # Installs a witr release on a GitHub Actions runner: picks the asset for the
-# runner's OS and CPU, checks it against the release's SHA256SUMS, puts it in
-# the tool cache and adds that folder to PATH. It only installs: it never runs
-# witr with sudo or changes anything else on the machine.
+# runner's OS and CPU, checks it against the release's SHA256SUMS and build
+# attestations, puts it in the tool cache and adds that folder to PATH. It
+# only installs: it never runs witr with sudo or changes anything else on the
+# machine.
 #
 # Inputs come from the environment:
-#   WITR_VERSION  a release such as 0.4.0 or v0.4.0, or latest (the default)
-#   WITR_TOKEN    used only to look up the latest release on github.com
-#
-# Written for bash 3.2 too, the bash that macOS ships.
+#   WITR_VERSION      a release such as 0.4.0 or v0.4.0, or latest (the default)
+#   WITR_ATTESTATION  auto, required or skip (see attest.sh)
+#   WITR_TOKEN        for the GitHub API, sent only to github.com
 set -euo pipefail
+here=$(dirname "${BASH_SOURCE[0]}")
+# shellcheck source=scripts/lib.sh
+. "$here/lib.sh"
 
 repo=pranshuparmar/witr
 # Overridable so the self-test can serve a tampered release.
 base_url=${SETUP_WITR_BASE_URL:-https://github.com/$repo/releases/download}
 
-# Prints an annotation; workflow commands need %, CR and LF escaped.
-annotate() {
-  local level=$1 msg=$2
-  msg=${msg//'%'/%25}
-  msg=${msg//$'\r'/%0D}
-  msg=${msg//$'\n'/%0A}
-  echo "::$level title=setup-witr::$msg"
-}
-
-fail() {
-  annotate error "$*"
-  exit 1
-}
-
-fetch() {
-  curl -fsSL --retry 3 --retry-delay 2 --retry-connrefused --connect-timeout 30 "$@"
-}
-
-lower() {
-  printf '%s' "$1" | tr '[:upper:]' '[:lower:]'
-}
-
 # Sets tag to the latest release's tag.
 find_latest() {
-  local api=https://api.github.com/repos/$repo/releases/latest json='' url=''
+  local body url=''
   tag=''
-  # A GitHub Enterprise Server token isn't valid on github.com, so the token is
-  # sent only from github.com. It goes through stdin, never the command line,
-  # so it doesn't show in the process list.
-  if [ -n "${WITR_TOKEN:-}" ] && [ "${GITHUB_SERVER_URL:-https://github.com}" = https://github.com ]; then
-    json=$(printf 'Authorization: Bearer %s\n' "$WITR_TOKEN" |
-      fetch -H @- -H 'Accept: application/vnd.github+json' "$api" 2>/dev/null) || {
-      json=''
-      echo "Looking up the latest release with the token failed; trying without it"
-    }
+  body=$(mktemp "$(temp_dir)/latest.XXXXXX")
+  if [ "$(api "https://api.github.com/repos/$repo/releases/latest" "$body")" = 200 ]; then
+    tag=$(sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$body" | head -n 1)
   fi
-  if [ -z "$json" ]; then
-    json=$(fetch -H 'Accept: application/vnd.github+json' "$api") || json=''
-  fi
-  tag=$(printf '%s\n' "$json" |
-    sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)
+  rm -f "$body"
   if [ -z "$tag" ]; then
     # Without the API (rate limits, a proxy), the releases page still
     # redirects to the latest tag.
@@ -71,11 +42,16 @@ if [ -z "${GITHUB_PATH:-}" ] || [ -z "${GITHUB_OUTPUT:-}" ]; then
   fail "GITHUB_PATH and GITHUB_OUTPUT aren't set: run this as a step of a GitHub Actions workflow"
 fi
 
+# The report action counts what the job starts from here on.
+if [ -n "${GITHUB_ENV:-}" ] && [ -z "${SETUP_WITR_STARTED:-}" ]; then
+  echo "SETUP_WITR_STARTED=$(date +%s)" >>"$GITHUB_ENV"
+fi
+
 case ${RUNNER_OS:-} in
   Linux) os=linux ;;
   macOS) os=darwin ;;
   Windows) os=windows ;;
-  *) fail "unsupported runner OS '${RUNNER_OS:-}': witr's releases cover Linux, macOS and Windows runners" ;;
+  *) fail "unsupported runner OS '${RUNNER_OS:-}': setup-witr runs on Linux, macOS and Windows runners. For FreeBSD, see https://github.com/pranshuparmar/setup-witr#use-witr-on-freebsd" ;;
 esac
 case ${RUNNER_ARCH:-} in
   X64) arch=amd64 ;;
@@ -83,11 +59,8 @@ case ${RUNNER_ARCH:-} in
   *) fail "unsupported runner architecture '${RUNNER_ARCH:-}': witr's releases cover 64-bit runners (X64 and ARM64)" ;;
 esac
 
-temp=${RUNNER_TEMP:-${TMPDIR:-/tmp}}
-cache=${RUNNER_TOOL_CACHE:-$temp}
+cache=${RUNNER_TOOL_CACHE:-$(temp_dir)}
 if [ "$os" = windows ]; then
-  # The runner passes Windows paths; Git Bash's own tools want POSIX ones.
-  temp=$(cygpath -u "$temp")
   cache=$(cygpath -u "$cache")
 fi
 
@@ -104,6 +77,10 @@ if ! [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
   fail "invalid version '$requested': use a release such as 0.4.0 or v0.4.0, or latest"
 fi
 tag=v$version
+case $(lower "${WITR_ATTESTATION:-auto}") in
+  auto | required | skip) ;;
+  *) fail "invalid attestation '${WITR_ATTESTATION:-}': use auto, required or skip" ;;
+esac
 
 asset=witr-$os-$arch
 exe=witr
@@ -112,7 +89,7 @@ if [ "$os" = windows ]; then
   exe=witr.exe
 fi
 
-work=$(mktemp -d "$temp/setup-witr.XXXXXX")
+work=$(mktemp -d "$(temp_dir)/setup-witr.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 
 echo "Downloading $asset from witr $tag"
@@ -123,17 +100,13 @@ fetch -o "$work/SHA256SUMS" "$base_url/$tag/SHA256SUMS" ||
 
 expected=$(awk -v a="$asset" '{ sub(/\r$/, "") } $2 == a || $2 == "*" a { print $1; exit }' "$work/SHA256SUMS")
 [ -n "$expected" ] || fail "witr $tag's SHA256SUMS has no entry for $asset"
-if command -v sha256sum >/dev/null 2>&1; then
-  actual=$(sha256sum "$work/$asset" | awk '{ print $1 }')
-elif command -v shasum >/dev/null 2>&1; then
-  actual=$(shasum -a 256 "$work/$asset" | awk '{ print $1 }')
-else
-  fail "neither sha256sum nor shasum is installed, so the download can't be checked"
-fi
+actual=$(sha256 "$work/$asset")
 if [ "$(lower "$actual")" != "$(lower "$expected")" ]; then
   fail "checksum mismatch for $asset from witr $tag: SHA256SUMS says $expected, the download is $actual. Nothing was installed."
 fi
 echo "Checksum OK: $actual"
+
+bash "$here/attest.sh" "$work/$asset" "$repo" "witr $tag's $asset" || exit 1
 
 if [ "$os" = windows ]; then
   command -v unzip >/dev/null 2>&1 || fail "unzip is needed to unpack $asset"

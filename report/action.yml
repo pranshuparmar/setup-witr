@@ -1,0 +1,54 @@
+name: witr report
+description: Shows what holds chosen ports and what the job left running in the job summary, and can fail the job on them. Needs pranshuparmar/setup-witr earlier in the job.
+
+inputs:
+  ports:
+    description: Ports to explain, separated by spaces or commas, such as "5432 6379".
+    required: false
+    default: ''
+  left-running:
+    description: Whether to list the processes the job started that are still running, true or false. Needs witr 0.4.0 or later.
+    required: false
+    default: 'true'
+  user:
+    description: Whose processes count as the job's. Empty means the runner's user; it can also be a user name, or all.
+    required: false
+    default: ''
+  since:
+    description: When the job's processes start from, as a duration (90m) or a local time (2026-12-01 10:00). Empty means when setup-witr ran.
+    required: false
+    default: ''
+  fail-on:
+    description: >-
+      Fail the step when any of these hold, separated by spaces or commas: left-running (something the job
+      started is still running), listening (something it started is still listening on a port), busy (a port
+      checked is in use), warnings (witr has warnings for a port checked). Empty never fails.
+    required: false
+    default: ''
+
+outputs:
+  busy:
+    description: How many of the ports checked are in use. Empty when no ports were given.
+    value: ${{ steps.report.outputs.busy }}
+  warnings:
+    description: How many of the ports checked witr has warnings for. Empty when no ports were given.
+    value: ${{ steps.report.outputs.warnings }}
+  left-running:
+    description: How many processes the job started are still running. Empty when not checked.
+    value: ${{ steps.report.outputs.left-running }}
+  listening:
+    description: How many of those are listening on a port. Empty when not checked.
+    value: ${{ steps.report.outputs.listening }}
+
+runs:
+  using: composite
+  steps:
+    - id: report
+      shell: bash
+      env:
+        WITR_PORTS: ${{ inputs.ports }}
+        WITR_LEFT_RUNNING: ${{ inputs.left-running }}
+        WITR_USER: ${{ inputs.user }}
+        WITR_SINCE: ${{ inputs.since }}
+        WITR_FAIL_ON: ${{ inputs.fail-on }}
+      run: bash "$GITHUB_ACTION_PATH/../scripts/report.sh"

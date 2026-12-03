@@ -9,8 +9,12 @@ inputs:
     description: The witr release to install, such as 0.4.0 or v0.4.0, or latest.
     required: false
     default: latest
+  attestation:
+    description: Whether to check the download against the release's build attestations with the GitHub CLI. auto checks when the release has them and gh is installed, required fails unless the check passes, skip doesn't check.
+    required: false
+    default: auto
   token:
-    description: A token for looking up the latest release through the GitHub API without its anonymous rate limits. Only sent to github.com.
+    description: A token for the GitHub API (looking up the latest release and its attestations) without its anonymous rate limits. Only sent to github.com.
     required: false
     default: ${{ github.token }}
 
@@ -29,5 +33,6 @@ runs:
       shell: bash
       env:
         WITR_VERSION: ${{ inputs.version }}
+        WITR_ATTESTATION: ${{ inputs.attestation }}
         WITR_TOKEN: ${{ inputs.token }}
       run: bash "$GITHUB_ACTION_PATH/scripts/install.sh"
