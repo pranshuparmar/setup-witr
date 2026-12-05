@@ -235,10 +235,10 @@ if [ "$list_left" = 1 ]; then
         esac
       done
     fi
-    # On Linux the user's systemd starts the user's D-Bus session bus on
-    # demand: witr's own lookups start it when they ask that systemd about a
-    # process, after witr has listed what's running. So a later listing in
-    # the same job would count it.
+    # On Linux the user's systemd starts the user's D-Bus session bus the
+    # first time a program connects to it (development builds of witr did,
+    # to ask that systemd about a process). It's part of the user's session,
+    # not something the job left running.
     buses=0
     for p in $(printf '%s\n' "$all" | session_buses); do
       skip="$skip$p " buses=$((buses + 1))
@@ -277,7 +277,7 @@ if [ "$list_left" = 1 ]; then
       block "$listening_list"
     fi
     if [ "$buses" -gt 0 ]; then
-      note="Left out: the user's D-Bus session bus, which the user's systemd starts on demand (witr's own lookups start it)."
+      note="Left out: the user's D-Bus session bus, which the user's systemd starts when a program first uses it."
       echo "== $note"
       md "$note" ""
     fi
