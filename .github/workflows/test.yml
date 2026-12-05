@@ -490,8 +490,13 @@ jobs:
           witr --version
           echo "busy=$BUSY left-running=$LEFT listening=$LISTENING"
           [ "$BUSY" = 1 ] || { echo "::error::expected port 8773 in use, the report says '$BUSY'"; exit 1; }
-          [ "${LEFT:-0}" -ge 2 ] || { echo "::error::expected the sleep and the server left running, the report says '$LEFT'"; exit 1; }
-          [ "${LISTENING:-0}" -ge 1 ] || { echo "::error::expected the server listening, the report says '$LISTENING'"; exit 1; }
+          # Exactly what "Leave processes running" started: the sleep and the
+          # server, plus on Windows the Git Bash process the server runs under
+          # (Git Bash can't hand its process over to a Windows program).
+          want=2
+          [ "$RUNNER_OS" = Windows ] && want=3
+          [ "$LEFT" = "$want" ] || { echo "::error::expected $want processes left running, the report says '$LEFT'"; exit 1; }
+          [ "$LISTENING" = 1 ] || { echo "::error::expected the server listening, the report says '$LISTENING'"; exit 1; }
 
       - name: Check that the report leaves out its own step
         run: |
@@ -504,6 +509,14 @@ jobs:
           echo "$out"
           grep -q 'sleep' <<<"$out" || { echo "::error::the report didn't list the leftover sleep"; exit 1; }
           grep -qi 'python' <<<"$out" || { echo "::error::the report didn't list the leftover server"; exit 1; }
+          # Nothing else: every process listed as left running is the sleep,
+          # the server or the Git Bash process above it.
+          others=$(sed -n '/^== Left running:/,/^== /p' <<<"$out" | grep -v '^== ' |
+            grep -vE '(sleep|python3?|Python|bash)(\.exe)? \(pid [0-9]+\)$' || true)
+          if [ -n "$others" ]; then
+            echo "::error::the report listed processes the job didn't start: $(tr '\n' ';' <<<"$others")"
+            exit 1
+          fi
           if grep -q "(pid $self)" <<<"$out"; then
             echo "::error::the report listed the shell running it (pid $self)"
             exit 1

@@ -224,10 +224,13 @@ if [ "$list_left" = 1 ]; then
     # job runs, such as Spotlight's mdworker_shared indexing the files the job
     # writes. They're launchd's own children running a program that's part of
     # macOS; the job's orphans end up under launchd too, but run their own.
+    # Many are short-lived: one that has exited since witr listed it isn't
+    # left running either.
     system=0
     if [ "${RUNNER_OS:-}" = macOS ]; then
       for p in $(printf '%s\n' "$all" | launchd_children); do
         case $(ps -o comm= -p "$p" 2>/dev/null) in
+          '') skip="$skip$p " ;;
           /System/* | /usr/libexec/*) skip="$skip$p " system=$((system + 1)) ;;
         esac
       done
