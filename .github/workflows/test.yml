@@ -513,6 +513,12 @@ jobs:
             echo "::error::the report listed macOS's own Spotlight indexers as left running"
             exit 1
           fi
+          # The report step above started the user's D-Bus session bus on
+          # Linux (witr's lookups do), so this second run would see it.
+          if grep -qE 'systemd \(pid ([2-9]|[1-9][0-9]+)\) → dbus-(daemon|broker)' <<<"$out"; then
+            echo "::error::the report listed the user's D-Bus session bus as left running"
+            exit 1
+          fi
           set +e
           out=$(WITR_FAIL_ON=listening GITHUB_OUTPUT=$tmp/s-output GITHUB_STEP_SUMMARY=/dev/null bash scripts/report.sh 2>&1)
           code=$?

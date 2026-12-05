@@ -85,6 +85,18 @@ last_pid() {
 count() {
   printf '%s\n' "$1" | grep -c . || true
 }
+# The PIDs of D-Bus session buses a user's systemd started (dbus-daemon, or
+# dbus-broker-launch for dbus-broker): a systemd other than pid 1 directly
+# above them.
+session_buses() {
+  awk '{ s = $0
+    while (match(s, /systemd \(pid [0-9]+\) → dbus-(daemon|broker-launch) \(pid [0-9]+\)/)) {
+      m = substr(s, RSTART, RLENGTH); s = substr(s, RSTART + RLENGTH)
+      match(m, /\(pid [0-9]+\)/); manager = substr(m, RSTART + 5, RLENGTH - 6)
+      m = substr(m, RSTART + RLENGTH); match(m, /\(pid [0-9]+\)/)
+      if (manager != 1) print substr(m, RSTART + 5, RLENGTH - 6)
+    } }' | sort -u
+}
 # The PIDs of processes whose chain is just launchd (pid 1) and themselves.
 launchd_children() {
   awk '{ s = $0; n = 0
@@ -220,6 +232,14 @@ if [ "$list_left" = 1 ]; then
         esac
       done
     fi
+    # On Linux the user's systemd starts the user's D-Bus session bus on
+    # demand: witr's own lookups start it when they ask that systemd about a
+    # process, after witr has listed what's running. So a later listing in
+    # the same job would count it.
+    buses=0
+    for p in $(printf '%s\n' "$all" | session_buses); do
+      skip="$skip$p " buses=$((buses + 1))
+    done
     theirs() {
       awk -v skip="$skip" '{
         s = $0; keep = 1
@@ -252,6 +272,11 @@ if [ "$list_left" = 1 ]; then
       printf '%s\n' "$listening_list"
       md "Of those, $(processes "$listening" is) listening on a port:" ""
       block "$listening_list"
+    fi
+    if [ "$buses" -gt 0 ]; then
+      note="Left out: the user's D-Bus session bus, which the user's systemd starts on demand (witr's own lookups start it)."
+      echo "== $note"
+      md "$note" ""
     fi
     if [ "$system" -gt 0 ]; then
       note="Left out: $(processes "$system") macOS started for itself (programs under /System or /usr/libexec that launchd runs, such as Spotlight's indexers)."
