@@ -2,6 +2,9 @@
 # Checks a download against the build attestations GitHub keeps for the
 # repository that released it: proof that the file was built by that
 # repository's own GitHub Actions workflow. The GitHub CLI does the check.
+# Only build provenance counts. The release attestations GitHub adds to
+# immutable releases only say a file hasn't changed since it was published,
+# and `gh attestation verify` doesn't accept them.
 #
 # Usage: attest.sh <file> <owner/repo> <what the file is, for messages>
 #
@@ -47,7 +50,7 @@ unchecked() {
 digest=$(sha256 "$file")
 body=$(mktemp "$(temp_dir)/attestations.XXXXXX")
 trap 'rm -f "$body"' EXIT
-code=$(api "https://api.github.com/repos/$repo/attestations/sha256:$digest" "$body")
+code=$(api "https://api.github.com/repos/$repo/attestations/sha256:$digest?predicate_type=provenance" "$body")
 case $code in
   200) grep -q '"repository_id"' "$body" || absent "$what has no build attestations" ;;
   404) absent "$what has no build attestations" ;;

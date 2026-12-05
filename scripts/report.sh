@@ -85,6 +85,12 @@ last_pid() {
 count() {
   printf '%s\n' "$1" | grep -c . || true
 }
+# The PIDs of processes whose chain is just launchd (pid 1) and themselves.
+launchd_children() {
+  awk '{ s = $0; n = 0
+    while (match(s, /\(pid [0-9]+\)/)) { p = substr(s, RSTART + 5, RLENGTH - 6); if (n == 0) first = p; n++; s = substr(s, RSTART + RLENGTH) }
+    if (n == 2 && first == 1) print p }'
+}
 
 # The PIDs, as witr sees them, of this script and the processes above it.
 own_pids() {
@@ -196,17 +202,29 @@ if [ "$list_left" = 1 ]; then
     # This step's own shells are running too: this script's ancestors that
     # started in the window, and whatever runs under them.
     listed=" $(printf '%s\n' "$all" | last_pid | tr '\n' ' ') "
-    mine=' '
+    skip=' '
     for p in $(own_pids); do
       case $listed in
-        *" $p "*) mine="$mine$p " ;;
+        *" $p "*) skip="$skip$p " ;;
       esac
     done
+    # macOS starts its own background services as the runner's user while a
+    # job runs, such as Spotlight's mdworker_shared indexing the files the job
+    # writes. They're launchd's own children running a program that's part of
+    # macOS; the job's orphans end up under launchd too, but run their own.
+    system=0
+    if [ "${RUNNER_OS:-}" = macOS ]; then
+      for p in $(printf '%s\n' "$all" | launchd_children); do
+        case $(ps -o comm= -p "$p" 2>/dev/null) in
+          /System/* | /usr/libexec/*) skip="$skip$p " system=$((system + 1)) ;;
+        esac
+      done
+    fi
     theirs() {
-      awk -v mine="$mine" '{
+      awk -v skip="$skip" '{
         s = $0; keep = 1
         while (match(s, /\(pid [0-9]+\)/)) {
-          if (index(mine, " " substr(s, RSTART + 5, RLENGTH - 6) " ")) { keep = 0; break }
+          if (index(skip, " " substr(s, RSTART + 5, RLENGTH - 6) " ")) { keep = 0; break }
           s = substr(s, RSTART + RLENGTH)
         }
         if (keep && $0 != "") print
@@ -234,6 +252,11 @@ if [ "$list_left" = 1 ]; then
       printf '%s\n' "$listening_list"
       md "Of those, $(processes "$listening" is) listening on a port:" ""
       block "$listening_list"
+    fi
+    if [ "$system" -gt 0 ]; then
+      note="Left out: $(processes "$system") macOS started for itself (programs under /System or /usr/libexec that launchd runs, such as Spotlight's indexers)."
+      echo "== $note"
+      md "$note" ""
     fi
   fi
 fi

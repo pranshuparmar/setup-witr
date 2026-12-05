@@ -110,7 +110,7 @@ steps:
 The summary has:
 
 - **Ports:** witr's explanation of each port in `ports`: what holds it and what started that, or that it's free.
-- **Left running:** every process the runner's user started since setup-witr ran that is still running, and which of them are listening on a port (witr 0.4.0 or later). The report leaves out its own step's processes. Use it on self-hosted runners, where whatever a job leaves running gets in the way of the next job.
+- **Left running:** every process the runner's user started since setup-witr ran that is still running, and which of them are listening on a port (witr 0.4.0 or later). The report leaves out its own step's processes. On macOS it also leaves out the background services macOS starts for itself while the job runs, such as Spotlight's indexers: programs under `/System` or `/usr/libexec` that launchd started. Use it on self-hosted runners, where whatever a job leaves running gets in the way of the next job.
 
 It only reads: it never stops anything and never runs witr with sudo.
 
@@ -298,7 +298,9 @@ macOS 27 and later hide every other user's sockets from witr unless it runs as r
 
 The download is checked against the `SHA256SUMS` file published with the same release, so a corrupt or altered download fails the step and nothing is installed. On its own that can't catch a release that was itself tampered with, since both come from the same place.
 
-Build attestations close that gap: GitHub's signed record that a file was built by the witr repository's own release workflow. When a release has them, the setup action checks the download with `gh attestation verify` before installing it. Releases without them, including 0.3.4, are checked against `SHA256SUMS` only; `attestation: required` refuses those.
+Build attestations close that gap: GitHub's signed record that a file was built by the witr repository's own release workflow. When a release has them, the setup action checks the download with `gh attestation verify` before installing it. Only build provenance counts. The release attestations GitHub adds to immutable releases only show that a file hasn't changed since it was published, not who built it. Releases without them, including 0.3.4, are checked against `SHA256SUMS` only; `attestation: required` refuses those.
+
+witr's release workflow adds the attestations just after it publishes a release, so for a minute or two after a new release they aren't there yet (longer if signing fails and has to be re-run): `version: latest` then gets checked against `SHA256SUMS` only, and `attestation: required` fails. Pin `version` to a release that's already out to avoid that.
 
 To pin this action itself exactly, use a commit SHA instead of `@v1`.
 
