@@ -125,7 +125,7 @@ The step fails on invalid inputs, and otherwise only on what `fail-on` names. Wh
 | `left-running` | `true` | Whether to list what the job left running. Needs witr 0.4.0 or later; with an older witr the report says so and goes on. |
 | `user` | the runner's user | Whose processes count as the job's: a user name, or `all`. |
 | `since` | when setup-witr ran | Where "left running" starts from: a duration (`90m`) or a local time (`2026-12-01 10:00`). |
-| `fail-on` | | Fail the step when any of these hold, separated by spaces or commas. `left-running`: something the job started is still running. `listening`: something it started is still listening on a port. `busy`: a port in `ports` is in use. `warnings`: witr has warnings for a port in `ports`. Empty never fails. |
+| `fail-on` | | Fail the step when any of these hold, separated by spaces or commas. `left-running`: something the job started is still running. `listening`: something it started is still listening on a port. `busy`: a port in `ports` is in use. `warnings`: witr has warnings for a port in `ports`. Empty fails only on invalid inputs. |
 
 ### Report outputs
 
