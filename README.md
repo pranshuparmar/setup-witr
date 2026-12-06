@@ -4,7 +4,7 @@ A GitHub Action that installs [witr](https://github.com/pranshuparmar/witr) ("Wh
 
 witr explains why a process is running: given a port, a process name, a PID, a file or a container, it names what started it and what keeps it running (a service, a container, a shell, cron, a process manager) and warns about anything unusual. In CI that answers questions like "what is already on port 5432?" or "what did this job leave behind?" in one command.
 
-The setup action downloads the witr release you choose, checks it against the release's `SHA256SUMS` and, where the release has them, its build attestations, and adds it to `PATH`. It only installs: it never runs witr itself.
+The setup action downloads the witr release you choose, checks it against the release's `SHA256SUMS` and, from witr 0.4.0 on, its build attestations, and adds it to `PATH`. It only installs: apart from `witr --version`, which checks that the binary runs, it doesn't run witr.
 
 ## What it looks like
 
@@ -68,7 +68,7 @@ Make it the job's first step if you'll use the [report](#the-report-action): the
 | Input | Default | Description |
 |---|---|---|
 | `version` | `latest` | The witr release to install: `0.4.0`, `v0.4.0` or `latest`. |
-| `attestation` | `auto` | Whether to check the download against the release's [build attestations](#checksums-and-attestations). `auto` checks when the release has them and the GitHub CLI is installed, `required` fails unless the check passes, `skip` doesn't check. |
+| `attestation` | `auto` | Whether to check the download against the release's [build attestations](#checksums-and-attestations). `auto` checks witr 0.4.0 and later, whose releases are signed, and fails when the check does; older releases are checked against `SHA256SUMS` only. `required` fails unless the check passes, older releases included. `skip` doesn't check. |
 | `token` | `${{ github.token }}` | Used for the GitHub API: looking up the latest release and its attestations, which the API limits for anonymous calls. It's sent only to github.com, and only from workflows on github.com. |
 
 ### Outputs
@@ -114,6 +114,8 @@ The summary has:
 
 It only reads: it never stops anything and never runs witr with sudo.
 
+The step fails on invalid inputs, and otherwise only on what `fail-on` names. What the report can't find out, such as a port witr couldn't check or a list it couldn't make, is a warning on the run's page, and fails the step only when `fail-on` needs it. witr's notes on the lists, such as processes it couldn't read, are in the summary under them.
+
 ### Report inputs
 
 | Input | Default | Description |
@@ -128,10 +130,10 @@ It only reads: it never stops anything and never runs witr with sudo.
 
 | Output | Description |
 |---|---|
-| `busy` | How many of the ports checked are in use. Empty when no ports were given. |
-| `warnings` | How many of the ports checked witr has warnings for. |
+| `busy` | How many of the ports checked are in use. A port witr can't tell about isn't counted. Empty when no ports were given. |
+| `warnings` | How many of the ports checked witr has warnings for. Empty when no ports were given. |
 | `left-running` | How many processes the job started are still running. Empty when not checked. |
-| `listening` | How many of those are listening on a port. |
+| `listening` | How many of those are listening on a port. Empty when not checked. |
 
 ## Recipes
 
@@ -273,7 +275,7 @@ witr exits with a code that says what it found, and anything but 0 fails a step:
 | 5 | Internal error |
 | 6 | Found, but what started it can't be traced |
 
-`witr all` exits 0 whenever it ran. When witr is there to explain rather than to judge, add `|| true` in bash, or `continue-on-error: true` to the step in any shell. In PowerShell, Windows' default shell, `|| true` doesn't work. Details are in [witr's exit codes](https://github.com/pranshuparmar/witr#81-exit-codes). The report action fails only on what `fail-on` names.
+`witr all` exits 0 whenever it ran. When witr is there to explain rather than to judge, add `|| true` in bash, or `continue-on-error: true` to the step in any shell. In PowerShell, Windows' default shell, `|| true` doesn't work. Details are in [witr's exit codes](https://github.com/pranshuparmar/witr#81-exit-codes). The [report action](#the-report-action) fails only on invalid inputs and on what `fail-on` names.
 
 ### Secrets
 
@@ -292,15 +294,17 @@ A port published by a service container is held on the runner by Docker's `docke
 
 GitHub's macOS runners run macOS 26 (`macos-latest`) and macOS 15 (`macos-15-intel`) as of December 2026. There witr sees other users' listeners without root; only details such as a root process's working directory need sudo.
 
-macOS 27 and later hide every other user's sockets from witr unless it runs as root. There, a port that none of your own processes uses says "other users' sockets are hidden from witr" and exits 3; run witr with sudo, as above, to see it.
+On macOS 27 and later, macOS can hide other users' sockets from witr without root: it does for a copy of witr that was re-signed (ad hoc or with a self-signed certificate), and for witr started by a program that is only ad-hoc signed, such as a Homebrew tool or a Go program. There, a port that none of your own processes uses says "other users' sockets are hidden from witr" and exits 3, because witr can't tell whether another user's process holds it; run witr with sudo, as above, to see. The report shows such a port as "can't tell", with a warning, and doesn't count it as in use.
 
 ### Checksums and attestations
 
 The download is checked against the `SHA256SUMS` file published with the same release, so a corrupt or altered download fails the step and nothing is installed. On its own that can't catch a release that was itself tampered with, since both come from the same place.
 
-Build attestations close that gap: GitHub's signed record that a file was built by the witr repository's own release workflow. When a release has them, the setup action checks the download with `gh attestation verify` before installing it. Only build provenance counts. The release attestations GitHub adds to immutable releases only show that a file hasn't changed since it was published, not who built it. Releases without them, including 0.3.4, are checked against `SHA256SUMS` only; `attestation: required` refuses those.
+Build attestations close that gap: GitHub's signed record that a file was built by the witr repository's own release workflow. witr's releases are signed from 0.4.0 on, and for those the setup action checks the download with `gh attestation verify` before installing it, requiring that witr's release workflow (`.github/workflows/release.yml`) built it for that release's tag. A download that has no attestations, or that the check refuses, fails the step with `attestation: auto` too, and nothing is installed. gh also refuses when it can't reach GitHub or Sigstore to check, for example from a self-hosted runner behind a firewall; there, `attestation: skip` installs without the check. When the check can't run at all (no GitHub CLI, or no answer from GitHub's API), `auto` checks against `SHA256SUMS` only and says so in a notice, while `required` fails.
 
-witr's release workflow adds the attestations just after it publishes a release, so for a minute or two after a new release they aren't there yet (longer if signing fails and has to be re-run): `version: latest` then gets checked against `SHA256SUMS` only, and `attestation: required` fails. Pin `version` to a release that's already out to avoid that.
+Only build provenance counts. The release attestations GitHub adds to immutable releases only show that a file hasn't changed since it was published, not who built it. Releases before 0.4.0, including 0.3.4, have no build attestations and are checked against `SHA256SUMS` only; `attestation: required` refuses them.
+
+witr's release workflow adds the attestations just after it publishes a release. When a release came out in the last 10 minutes and its attestations aren't there yet, the setup action waits for them, looking again every 20 seconds, and fails if they still aren't there after that (for example when signing failed and has to be re-run). Pin `version` to a release that's already out to avoid the wait.
 
 To pin this action itself exactly, use a commit SHA instead of `@v1`.
 

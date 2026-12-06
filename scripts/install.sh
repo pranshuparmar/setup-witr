@@ -2,8 +2,8 @@
 # Installs a witr release on a GitHub Actions runner: picks the asset for the
 # runner's OS and CPU, checks it against the release's SHA256SUMS and build
 # attestations, puts it in the tool cache and adds that folder to PATH. It
-# only installs: it never runs witr with sudo or changes anything else on the
-# machine.
+# only installs: it runs witr only as `witr --version`, to check the binary,
+# never with sudo, and changes nothing else on the machine.
 #
 # Inputs come from the environment:
 #   WITR_VERSION      a release such as 0.4.0 or v0.4.0, or latest (the default)
@@ -17,6 +17,21 @@ here=$(dirname "${BASH_SOURCE[0]}")
 repo=pranshuparmar/witr
 # Overridable so the self-test can serve a tampered release.
 base_url=${SETUP_WITR_BASE_URL:-https://github.com/$repo/releases/download}
+# witr's release workflow signs each release from this one on.
+attested_from=0.4.0
+
+# at_least <version> <version>: whether the first is the second or later,
+# going by their numbers only.
+at_least() {
+  local a=${1%%-*} b=${2%%-*} i x y
+  for i in 1 2 3; do
+    x=$(printf '%s' "$a" | cut -d. -f"$i")
+    y=$(printf '%s' "$b" | cut -d. -f"$i")
+    [ "$x" -gt "$y" ] && return 0
+    [ "$x" -lt "$y" ] && return 1
+  done
+  return 0
+}
 
 # Sets tag to the latest release's tag.
 find_latest() {
@@ -41,6 +56,8 @@ find_latest() {
 if [ -z "${GITHUB_PATH:-}" ] || [ -z "${GITHUB_OUTPUT:-}" ]; then
   fail "GITHUB_PATH and GITHUB_OUTPUT aren't set: run this as a step of a GitHub Actions workflow"
 fi
+command -v curl >/dev/null 2>&1 ||
+  fail "curl isn't installed, and setup-witr needs it to download witr: add it to the runner, or to the job's container image"
 
 # The report action counts what the job starts from here on.
 if [ -n "${GITHUB_ENV:-}" ] && [ -z "${SETUP_WITR_STARTED:-}" ]; then
@@ -106,7 +123,11 @@ if [ "$(lower "$actual")" != "$(lower "$expected")" ]; then
 fi
 echo "Checksum OK: $actual"
 
-bash "$here/attest.sh" "$work/$asset" "$repo" "witr $tag's $asset" || exit 1
+attest=(--tag "$tag" --ref "refs/tags/$tag" --workflow .github/workflows/release.yml)
+if at_least "$version" "$attested_from"; then
+  attest+=(--expected)
+fi
+bash "$here/attest.sh" "${attest[@]}" "$work/$asset" "$repo" "witr $tag's $asset" || exit 1
 
 if [ "$os" = windows ]; then
   command -v unzip >/dev/null 2>&1 || fail "unzip is needed to unpack $asset"

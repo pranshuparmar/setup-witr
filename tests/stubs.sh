@@ -1,0 +1,377 @@
+#!/usr/bin/env bash
+# Runs the scripts against stand-ins for witr, curl and gh, for what no real
+# runner shows: witr's answers on macOS when other users' sockets are hidden,
+# witr failing, attestations that are missing, late or rejected, and inputs
+# the self-test's real runs don't use. Written for bash 3.2 too; the scripts
+# run with the bash that runs this.
+#
+# Usage: bash tests/stubs.sh
+set -euo pipefail
+root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+tmp=${RUNNER_TEMP:-${TMPDIR:-/tmp}}
+[ "${RUNNER_OS:-}" != Windows ] || tmp=$(cygpath -u "$tmp")
+work=$(mktemp -d "$tmp/stubs.XXXXXX")
+trap 'rm -rf "$work"' EXIT
+failures=0
+name=''
+
+bad() {
+  echo "::error title=stubs::$name: $1"
+  failures=$((failures + 1))
+}
+
+# run <name> <want exit> <script> [VAR=value...] [-- args...]: runs a script
+# with the stand-ins first on PATH and its outputs in $work. The log is shown
+# with its annotations defused, since the expected ones would look real.
+run() {
+  local want=$2 script=$3 code vars args
+  name=$1
+  shift 3
+  vars=()
+  while [ $# -gt 0 ] && [ "$1" != -- ]; do
+    vars+=("$1")
+    shift
+  done
+  [ $# -eq 0 ] || shift
+  args=("$@")
+  : >"$work/output"
+  : >"$work/summary"
+  : >"$work/path"
+  : >"$work/env"
+  : >"$work/witr/calls"
+  : >"$work/web/gh-calls"
+  set +e
+  env PATH="$work/bin:$PATH" RUNNER_OS=Linux RUNNER_ARCH=X64 RUNNER_TEMP="$work/tmp" RUNNER_TOOL_CACHE="$work/cache" \
+    GITHUB_OUTPUT="$work/output" GITHUB_STEP_SUMMARY="$work/summary" GITHUB_PATH="$work/path" GITHUB_ENV="$work/env" \
+    GITHUB_SERVER_URL=https://github.com SETUP_WITR_STARTED=$(($(date +%s) - 60)) WITR_TOKEN=stub-token \
+    STUB_WITR="$work/witr" STUB_WEB="$work/web" ${vars[@]+"${vars[@]}"} \
+    "$BASH" "$root/scripts/$script" ${args[@]+"${args[@]}"} >"$work/log" 2>&1
+  code=$?
+  set -e
+  echo "--- $name"
+  sed 's/^::/(expected) ::/' "$work/log"
+  [ "$code" = "$want" ] || bad "exited $code, expected $want"
+}
+output_is() {
+  grep -qx "$1=$2" "$work/output" || bad "expected output $1=$2, got '$(grep "^$1=" "$work/output" || true)'"
+}
+log_has() {
+  grep -qiE -- "$1" "$work/log" || bad "the log doesn't say '$1'"
+}
+log_lacks() {
+  ! grep -qiE -- "$1" "$work/log" || bad "the log says '$1'"
+}
+summary_has() {
+  grep -qiE -- "$1" "$work/summary" || bad "the summary doesn't say '$1'"
+}
+calls_have() {
+  grep -qE -- "$1" "$2" || bad "no call matched '$1': $(tr '\n' ';' <"$2")"
+}
+calls_lack() {
+  ! grep -qE -- "$1" "$2" || bad "a call matched '$1': $(tr '\n' ';' <"$2")"
+}
+
+mkdir -p "$work/bin" "$work/witr" "$work/web/files" "$work/cache" "$work/tmp"
+
+# witr, answering from the files in $STUB_WITR: port-<n>.out and .code,
+# all.out, .err and .code, and the same for listening.
+cat >"$work/bin/witr" <<'EOF'
+#!/usr/bin/env bash
+d=$STUB_WITR
+case ${1:-} in
+  --version) cat "$d/version" ;;
+  --port)
+    cat "$d/port-$2.out"
+    exit "$(cat "$d/port-$2.code")"
+    ;;
+  --pid) echo "bash (pid $2)" ;;
+  all)
+    printf '%s\n' "$*" >>"$d/calls"
+    k=all
+    case " $* " in
+      *" --listening "*) k=listening ;;
+    esac
+    cat "$d/$k.out" 2>/dev/null
+    cat "$d/$k.err" >&2 2>/dev/null
+    exit "$(cat "$d/$k.code" 2>/dev/null || echo 0)"
+    ;;
+  *) exit 4 ;;
+esac
+EOF
+
+# curl, answering from $STUB_WEB: attestation lookups take their HTTP codes
+# from the lines of attestations in turn (the last one repeats), a release's
+# publish time comes from published_at, and other URLs are files/<name>.
+cat >"$work/bin/curl" <<'EOF'
+#!/usr/bin/env bash
+d=$STUB_WEB
+out=/dev/stdout format='' url='' failing=0
+while [ $# -gt 0 ]; do
+  case $1 in
+    -o) out=$2 && shift 2 ;;
+    -w) format=$2 && shift 2 ;;
+    -H)
+      [ "$2" != @- ] || cat >/dev/null
+      shift 2
+      ;;
+    --retry | --retry-delay | --connect-timeout | --max-time) shift 2 ;;
+    -f*) failing=1 && shift ;;
+    -*) shift ;;
+    *) url=$1 && shift ;;
+  esac
+done
+case $url in
+  */attestations/sha256:*)
+    code=$(head -n 1 "$d/attestations")
+    if [ "$(wc -l <"$d/attestations")" -gt 1 ]; then
+      tail -n +2 "$d/attestations" >"$d/attestations.next"
+      mv "$d/attestations.next" "$d/attestations"
+    fi
+    if [ "$code" = 200 ]; then
+      echo '{"attestations":[{"repository_id":1,"bundle":null}]}' >"$out"
+    else
+      echo '{"message":"Not Found"}' >"$out"
+    fi
+    ;;
+  */releases/tags/*)
+    code=200
+    printf '{"tag_name":"%s","published_at":"%s"}\n' "${url##*/}" "$(cat "$d/published_at")" >"$out"
+    ;;
+  *)
+    if [ -f "$d/files/${url##*/}" ]; then
+      code=200
+      cat "$d/files/${url##*/}" >"$out"
+    else
+      code=404
+    fi
+    ;;
+esac
+case $format in
+  *http_code*) printf '%s' "$code" ;;
+esac
+[ "$failing" = 0 ] || [ "$code" -lt 400 ] || exit 22
+EOF
+
+# gh: verify exits with gh-verify-code (0 when there's none), and its help
+# is gh-verify-help when that exists.
+cat >"$work/bin/gh" <<'EOF'
+#!/usr/bin/env bash
+d=$STUB_WEB
+printf '%s\n' "$*" >>"$d/gh-calls"
+case "$*" in
+  "attestation --help") exit 0 ;;
+  "attestation verify --help")
+    if [ -f "$d/gh-verify-help" ]; then cat "$d/gh-verify-help"; else echo '--signer-workflow --source-ref'; fi
+    ;;
+  "attestation verify "*)
+    [ ! -f "$d/gh-verify-code" ] || { echo "stub gh: verification failed"; exit "$(cat "$d/gh-verify-code")"; }
+    ;;
+  *) exit 1 ;;
+esac
+EOF
+chmod +x "$work/bin/witr" "$work/bin/curl" "$work/bin/gh"
+
+# iso <seconds since 1970>: that time as GitHub's API writes it.
+iso() {
+  date -u -r "$1" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -d "@$1" +%Y-%m-%dT%H:%M:%SZ
+}
+now() {
+  date +%s
+}
+
+# --- The report's ports ---
+
+echo 'witr v0.4.0 (commit stub, built today)' >"$work/witr/version"
+port() {
+  printf '%s\n' "$2" >"$work/witr/port-$1.out"
+  echo "$3" >"$work/witr/port-$1.code"
+}
+port 7001 'A socket was found for the port, but the owning process could not be detected.' 3
+port 7002 "Error: socket found but owning process not detected; it belongs to root (try sudo)" 3
+port 7003 "Error: no process of yours is listening on port 7003, and other users' sockets are hidden from witr (try sudo)" 3
+port 7004 'Error: invalid port' 4
+port 7005 'Error: internal error' 5
+port 7006 'Target      : nginx' 1
+port 7007 'No process is listening on port 7007' 2
+
+run "a socket witr found but whose owner it can't see" 1 report.sh WITR_PORTS='7001 7002' WITR_LEFT_RUNNING=false WITR_FAIL_ON=busy
+output_is busy 2
+log_has '== Port 7001: in use by a process hidden from this user'
+log_has '2 of the ports checked are in use \(fail-on: busy\)'
+
+run "macOS hiding other users' sockets" 0 report.sh WITR_PORTS='7003 7007' WITR_LEFT_RUNNING=false WITR_FAIL_ON=busy
+output_is busy 0
+log_has "== Port 7003: can't tell: other users' sockets are hidden from witr"
+log_has "::warning title=setup-witr::Port 7003: can't tell whether it's in use"
+summary_has "#### Port 7003: can't tell"
+
+run 'ports witr exits 4 and 5 for, without fail-on' 0 report.sh WITR_PORTS='7004,7005' WITR_LEFT_RUNNING=false
+output_is busy 0
+log_has '::warning title=setup-witr::Port 7004 wasn.t checked: witr exited 4'
+log_has '::warning title=setup-witr::Port 7005 wasn.t checked: witr exited 5'
+
+run 'a port witr exits 5 for, with fail-on busy' 1 report.sh WITR_PORTS=7005 WITR_LEFT_RUNNING=false WITR_FAIL_ON=busy
+log_has "witr couldn't check 1 of the ports \(fail-on: busy\)"
+
+run 'a port with warnings, with fail-on warnings' 1 report.sh WITR_PORTS=7006 WITR_LEFT_RUNNING=false WITR_FAIL_ON=warnings
+output_is busy 1
+output_is warnings 1
+log_has 'witr has warnings for 1 of the ports checked \(fail-on: warnings\)'
+
+# A * isn't a file pattern: with files here, it would be their names.
+touch "$work/a-file"
+cd "$work" || exit 1
+run 'a * in ports' 1 report.sh 'WITR_PORTS=*' WITR_LEFT_RUNNING=false
+cd "$root" || exit 1
+log_has "invalid port '\*' in ports"
+
+run 'an invalid fail-on' 1 report.sh WITR_PORTS=7007 WITR_FAIL_ON=sometimes
+log_has "invalid fail-on 'sometimes'"
+
+# --- What the job left running ---
+
+cat >"$work/witr/all.out" <<'EOF'
+systemd (pid 1) → sleep (pid 4101)
+systemd (pid 1) → python3 (pid 4102)
+systemd (pid 1) → systemd (pid 900) → dbus-daemon (pid 901)
+EOF
+echo 'systemd (pid 1) → python3 (pid 4102)' >"$work/witr/listening.out"
+printf '%s\n' 'Not read    : 1' '  pid 4200: permission denied' >"$work/witr/all.err"
+printf '%s\n' 'Not read    : 1' '  pid 4200: permission denied' "Note        : 1 listening socket whose process witr can't see" >"$work/witr/listening.err"
+echo 0 >"$work/witr/all.code"
+echo 0 >"$work/witr/listening.code"
+
+run 'leftovers, with fail-on left-running' 1 report.sh WITR_FAIL_ON=left-running
+output_is left-running 2
+output_is listening 1
+log_has '2 processes are still running from this job \(fail-on: left-running\)'
+log_has "Left out: the user's D-Bus session bus"
+summary_has 'pid 4200: permission denied'
+summary_has "1 listening socket whose process witr can't see"
+calls_have "^all --short --user $(id -un) --since [0-9]+s$" "$work/witr/calls"
+
+run 'user all and a since duration' 0 report.sh WITR_USER=all WITR_SINCE=45s
+calls_have '^all --short --since 45s$' "$work/witr/calls"
+calls_have '^all --short --listening --since 45s$' "$work/witr/calls"
+calls_lack '--user' "$work/witr/calls"
+log_has 'started by any user since 45s'
+
+run 'another user' 0 report.sh WITR_USER=builder
+calls_have '^all --short --user builder --since' "$work/witr/calls"
+
+echo 5 >"$work/witr/all.code"
+echo 'Error: internal error' >"$work/witr/all.err"
+run 'witr all failing, without fail-on' 0 report.sh
+output_is left-running ''
+log_has "::warning title=setup-witr::Can't list what the job left running: witr all exited 5"
+
+run 'witr all failing, with fail-on listening' 1 report.sh WITR_FAIL_ON=listening
+log_has "couldn't tell what the job left listening on a port \(fail-on: listening\)"
+echo 0 >"$work/witr/all.code"
+: >"$work/witr/all.err"
+
+echo 5 >"$work/witr/listening.code"
+run 'only the listening run failing, with fail-on left-running' 1 report.sh WITR_FAIL_ON=left-running
+output_is left-running 2
+output_is listening ''
+log_has "Can't tell which of them are listening on a port"
+echo 0 >"$work/witr/listening.code"
+
+run 'no start time, without fail-on' 0 report.sh SETUP_WITR_STARTED=
+log_has "::warning title=setup-witr::Can't list what the job left running without a start time"
+
+run 'no start time, with fail-on left-running' 1 report.sh SETUP_WITR_STARTED= WITR_FAIL_ON=left-running
+log_has "couldn't tell what the job left running \(fail-on: left-running\)"
+
+echo 'witr v0.3.4 (commit stub, built today)' >"$work/witr/version"
+run 'witr before 0.4.0, without fail-on' 0 report.sh
+log_has "witr 0.3.4 can't list what the job left running"
+run 'witr before 0.4.0, with fail-on left-running' 1 report.sh WITR_FAIL_ON=left-running
+log_has 'need witr 0.4.0 or later'
+echo 'witr v0.4.0 (commit stub, built today)' >"$work/witr/version"
+
+# --- Attestations ---
+
+file=$work/download
+echo 'a download' >"$file"
+attestations() {
+  printf '%s\n' "$@" >"$work/web/attestations"
+}
+attestations 404 404 200
+iso $(($(now) - 30)) >"$work/web/published_at"
+run 'an attested release whose signing finishes while it waits' 0 attest.sh \
+  SETUP_WITR_SIGNING_POLL=1 -- --expected --tag v9.9.9 --ref refs/tags/v9.9.9 --workflow .github/workflows/release.yml \
+  "$file" owner/repo 'the download'
+log_has 'may still be being signed. Looking again in 1 seconds'
+log_has "Attestation OK: the download was built by owner/repo's release.yml workflow for v9.9.9"
+calls_have '^attestation verify .* --repo owner/repo --signer-workflow owner/repo/.github/workflows/release.yml --source-ref refs/tags/v9.9.9$' "$work/web/gh-calls"
+
+attestations 404
+iso $(($(now) - 7200)) >"$work/web/published_at"
+run 'an attested release, two hours old, with no attestations for the file' 1 attest.sh \
+  -- --expected --tag v9.9.9 "$file" owner/repo 'the download'
+log_has 'has no build attestations, but its release should have them'
+log_lacks 'Looking again'
+
+iso $(($(now) - 2)) >"$work/web/published_at"
+run 'an attested release still unsigned when the wait runs out' 1 attest.sh \
+  SETUP_WITR_SIGNING_WINDOW=4 SETUP_WITR_SIGNING_POLL=1 -- --expected --tag v9.9.9 "$file" owner/repo 'the download'
+log_has 'Looking again'
+log_has 'has no build attestations, but its release should have them'
+
+run 'an older release without attestations, auto' 0 attest.sh -- "$file" owner/repo 'the download'
+log_has 'checked against SHA256SUMS only'
+run 'an older release without attestations, required' 1 attest.sh WITR_ATTESTATION=required -- "$file" owner/repo 'the download'
+log_has 'has no build attestations'
+
+attestations 200
+echo 1 >"$work/web/gh-verify-code"
+run 'gh refusing the attestation' 1 attest.sh -- --workflow .github/workflows/release.yml --ref refs/tags/v9.9.9 \
+  "$file" owner/repo 'the download'
+log_has "failed its build attestation check: gh couldn't confirm that owner/repo's release.yml workflow built it for v9.9.9"
+log_lacks "doesn't match"
+rm "$work/web/gh-verify-code"
+
+echo '--repo --owner' >"$work/web/gh-verify-help"
+run 'a gh too old to pin the workflow, auto' 0 attest.sh -- --workflow .github/workflows/release.yml "$file" owner/repo 'the download'
+log_has '::notice title=setup-witr::.*too old to check which workflow made them'
+run 'a gh too old to pin the workflow, required' 1 attest.sh WITR_ATTESTATION=required -- --workflow .github/workflows/release.yml \
+  "$file" owner/repo 'the download'
+rm "$work/web/gh-verify-help"
+
+attestations 500
+run "GitHub's API failing for an attested release, auto" 0 attest.sh -- --expected --tag v9.9.9 "$file" owner/repo 'the download'
+log_has "::notice title=setup-witr::couldn't look up the build attestations for the download \(HTTP 500\)"
+
+# --- Installing: which releases must be attested ---
+
+release() {
+  printf '#!/bin/sh\necho "witr v%s (commit stub, built today)"\n' "$1" >"$work/web/files/witr-linux-amd64"
+  sum=$(sha256sum "$work/web/files/witr-linux-amd64" 2>/dev/null || shasum -a 256 "$work/web/files/witr-linux-amd64")
+  echo "${sum%% *}  witr-linux-amd64" >"$work/web/files/SHA256SUMS"
+}
+release 0.4.0
+attestations 404
+iso $(($(now) - 7200)) >"$work/web/published_at"
+run 'installing 0.4.0 with no attestations for the download, auto' 1 install.sh WITR_VERSION=0.4.0
+log_has "witr v0.4.0's witr-linux-amd64 has no build attestations, but its release should have them"
+[ ! -s "$work/path" ] || bad 'a refused download was still added to PATH'
+
+attestations 200
+run 'installing an attested 0.4.0' 0 install.sh WITR_VERSION=0.4.0
+output_is version 0.4.0
+calls_have '^attestation verify .* --repo pranshuparmar/witr --signer-workflow pranshuparmar/witr/.github/workflows/release.yml --source-ref refs/tags/v0.4.0$' "$work/web/gh-calls"
+log_has "Attestation OK: witr v0.4.0's witr-linux-amd64 was built by pranshuparmar/witr's release.yml workflow for v0.4.0"
+
+release 0.3.9
+attestations 404
+run 'installing 0.3.9, from before witr signed its releases' 0 install.sh WITR_VERSION=v0.3.9
+output_is version 0.3.9
+log_has 'has no build attestations; checked against SHA256SUMS only'
+
+echo
+if [ "$failures" -gt 0 ]; then
+  echo "$failures checks failed"
+  exit 1
+fi
+echo "All checks passed"

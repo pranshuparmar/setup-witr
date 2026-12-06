@@ -2,7 +2,9 @@
 # Reports, in the job summary and the log, what holds the ports asked about
 # and what the job started that is still running, then fails the step on
 # whatever fail-on names. It only reads: it never stops anything, and never
-# runs witr with sudo.
+# runs witr with sudo. Apart from bad inputs and a missing witr, it fails only
+# on what fail-on names; what it can't find out is a warning, and a failure
+# only when fail-on needs it.
 #
 # Inputs come from the environment:
 #   WITR_PORTS         ports to explain, separated by spaces or commas
@@ -12,6 +14,9 @@
 #                      time; when empty, the time setup-witr recorded
 #   WITR_FAIL_ON       left-running, listening, busy, warnings, separated by spaces or commas
 set -euo pipefail
+# No file name expansion: the inputs are split into words, and a * in them
+# isn't a file pattern.
+set -f
 # shellcheck source=scripts/lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
@@ -130,9 +135,16 @@ processes() {
   [ -z "${2:-}" ] || printf ' %s' "$(verb "$1")"
 }
 
+# Says, in the log, the summary and an annotation, what couldn't be found out.
+warn() {
+  annotate warning "$1"
+  md "$1" ""
+}
+
 md "## witr report" ""
 
 busy='' warnings=''
+unchecked=0
 if [ -n "$ports" ]; then
   busy=0 warnings=0
   md "### Ports" ""
@@ -141,15 +153,35 @@ if [ -n "$ports" ]; then
     out=$(witr --port "$p" 2>&1 | tr -d '\r')
     code=$?
     set -e
+    problem=''
     case $code in
       0) state='in use' busy=$((busy + 1)) ;;
       1 | 6) state='in use, with warnings' busy=$((busy + 1)) warnings=$((warnings + 1)) ;;
       2) state='free' out=$(printf '%s\n' "$out" | head -n 1) ;;
-      3) state='in use by a process hidden from this user' busy=$((busy + 1)) ;;
-      *) state="not checked: witr exited $code" ;;
+      3)
+        # witr exits 3 when it finds a socket on the port but can't see whose
+        # it is, and also, on macOS, when other users' sockets are hidden from
+        # it and none of the user's own processes uses the port. Then it can't
+        # tell whether the port is free.
+        if grep -qiE 'socket (was )?found' <<<"$out"; then
+          state='in use by a process hidden from this user' busy=$((busy + 1))
+        else
+          case $out in
+            *"sockets are hidden"*) why="other users' sockets are hidden from witr" ;;
+            *) why="witr exited 3: what holds it is hidden from this user" ;;
+          esac
+          state="can't tell: $why"
+          problem="Port $p: can't tell whether it's in use: $why. Running witr with sudo can check."
+        fi
+        ;;
+      *)
+        state="not checked: witr exited $code" unchecked=$((unchecked + 1))
+        problem="Port $p wasn't checked: witr exited $code"
+        ;;
     esac
     echo "== Port $p: $state"
     printf '%s\n' "$out"
+    [ -z "$problem" ] || annotate warning "$problem"
     md "#### Port $p: $state" ""
     block "$out"
   done
@@ -165,13 +197,11 @@ if [ "$list_left" = 1 ]; then
     note="witr $version can't list what the job left running: that needs witr 0.4.0 or later."
     echo "$note"
     md "$note" ""
+  elif [ -z "${WITR_SINCE:-}" ] && [ -z "${SETUP_WITR_STARTED:-}" ]; then
+    warn "Can't list what the job left running without a start time: add pranshuparmar/setup-witr earlier in the job, or set since."
   else
     from="since ${WITR_SINCE:-}"
-    if [ -z "${WITR_SINCE:-}" ]; then
-      [ -n "${SETUP_WITR_STARTED:-}" ] ||
-        fail "no start time for what the job left running: add pranshuparmar/setup-witr earlier in the job, or set since"
-      from="since setup-witr ran"
-    fi
+    [ -n "${WITR_SINCE:-}" ] || from="since setup-witr ran"
     # A duration counts back from when witr starts, so it's worked out again
     # for each call: one listing can take seconds.
     since() {
@@ -197,94 +227,123 @@ if [ "$list_left" = 1 ]; then
     fi
 
     # witr writes to a file, not a pipe, so that nothing else this script
-    # starts is running while it lists.
+    # starts is running while it lists. Its notes, and the processes it
+    # couldn't read, go to stderr.
     lst=$(mktemp "$(temp_dir)/witr-report.XXXXXX")
     errs=$(mktemp "$(temp_dir)/witr-report.XXXXXX")
-    trap 'rm -f "$lst" "$errs"' EXIT
+    errs2=$(mktemp "$(temp_dir)/witr-report.XXXXXX")
+    trap 'rm -f "$lst" "$errs" "$errs2"' EXIT
     set +e
     witr "$@" --since "$(since)" >"$lst" 2>"$errs"
     code=$?
     set -e
     if [ "$code" -ne 0 ]; then
-      cat "$errs" >&2
-      fail "witr all exited $code"
-    fi
-    all=$(tr -d '\r' <"$lst")
+      tr -d '\r' <"$errs" >&2
+      warn "Can't list what the job left running: witr all exited $code."
+    else
+      all=$(tr -d '\r' <"$lst")
 
-    # This step's own shells are running too: this script's ancestors that
-    # started in the window, and whatever runs under them.
-    listed=" $(printf '%s\n' "$all" | last_pid | tr '\n' ' ') "
-    skip=' '
-    for p in $(own_pids); do
-      case $listed in
-        *" $p "*) skip="$skip$p " ;;
-      esac
-    done
-    # macOS starts its own background services as the runner's user while a
-    # job runs, such as Spotlight's mdworker_shared indexing the files the job
-    # writes. They're launchd's own children running a program that's part of
-    # macOS; the job's orphans end up under launchd too, but run their own.
-    # Many are short-lived: one that has exited since witr listed it isn't
-    # left running either.
-    system=0
-    if [ "${RUNNER_OS:-}" = macOS ]; then
-      for p in $(printf '%s\n' "$all" | launchd_children); do
-        case $(ps -o comm= -p "$p" 2>/dev/null) in
-          '') skip="$skip$p " ;;
-          /System/* | /usr/libexec/*) skip="$skip$p " system=$((system + 1)) ;;
+      # This step's own shells are running too: this script's ancestors that
+      # started in the window, and whatever runs under them.
+      listed=" $(printf '%s\n' "$all" | last_pid | tr '\n' ' ') "
+      skip=' '
+      for p in $(own_pids); do
+        case $listed in
+          *" $p "*) skip="$skip$p " ;;
         esac
       done
-    fi
-    # On Linux the user's systemd starts the user's D-Bus session bus the
-    # first time a program connects to it (development builds of witr did,
-    # to ask that systemd about a process). It's part of the user's session,
-    # not something the job left running.
-    buses=0
-    for p in $(printf '%s\n' "$all" | session_buses); do
-      skip="$skip$p " buses=$((buses + 1))
-    done
-    theirs() {
-      awk -v skip="$skip" '{
-        s = $0; keep = 1
-        while (match(s, /\(pid [0-9]+\)/)) {
-          if (index(skip, " " substr(s, RSTART + 5, RLENGTH - 6) " ")) { keep = 0; break }
-          s = substr(s, RSTART + RLENGTH)
-        }
-        if (keep && $0 != "") print
-      }'
-    }
+      # macOS starts its own background services as the runner's user while
+      # a job runs, such as Spotlight's mdworker_shared indexing the files the
+      # job writes. They're launchd's own children running a program that's
+      # part of macOS; the job's orphans end up under launchd too, but run
+      # their own. Many are short-lived: one that has exited since witr
+      # listed it isn't left running either.
+      system=0
+      if [ "${RUNNER_OS:-}" = macOS ]; then
+        for p in $(printf '%s\n' "$all" | launchd_children); do
+          case $(ps -o comm= -p "$p" 2>/dev/null) in
+            '') skip="$skip$p " ;;
+            /System/* | /usr/libexec/*) skip="$skip$p " system=$((system + 1)) ;;
+          esac
+        done
+      fi
+      # On Linux the user's systemd starts the user's D-Bus session bus the
+      # first time a program connects to it (development builds of witr did,
+      # to ask that systemd about a process). It's part of the user's
+      # session, not something the job left running.
+      buses=0
+      for p in $(printf '%s\n' "$all" | session_buses); do
+        skip="$skip$p " buses=$((buses + 1))
+      done
+      theirs() {
+        awk -v skip="$skip" '{
+          s = $0; keep = 1
+          while (match(s, /\(pid [0-9]+\)/)) {
+            if (index(skip, " " substr(s, RSTART + 5, RLENGTH - 6) " ")) { keep = 0; break }
+            s = substr(s, RSTART + RLENGTH)
+          }
+          if (keep && $0 != "") print
+        }'
+      }
 
-    left_list=$(printf '%s\n' "$all" | theirs)
-    left=$(count "$left_list")
-    set +e
-    witr "$@" --listening --since "$(since)" >"$lst" 2>/dev/null
-    set -e
-    listening_list=$(tr -d '\r' <"$lst" | theirs)
-    listening=$(count "$listening_list")
+      left_list=$(printf '%s\n' "$all" | theirs)
+      left=$(count "$left_list")
+      set +e
+      witr "$@" --listening --since "$(since)" >"$lst" 2>"$errs2"
+      code=$?
+      set -e
+      if [ "$code" -eq 0 ]; then
+        listening_list=$(tr -d '\r' <"$lst" | theirs)
+        listening=$(count "$listening_list")
+      fi
 
-    echo "== Left running: $(processes "$left") started by $whose $from"
-    [ "$left" -eq 0 ] || printf '%s\n' "$left_list"
-    if [ "$left" -eq 0 ]; then
-      md "Nothing started by $whose $from is still running." ""
-    else
-      md "$(processes "$left") started by $whose $from, still running:" ""
-      block "$left_list"
-    fi
-    if [ "$listening" -gt 0 ]; then
-      echo "== Of those, listening on a port: $listening"
-      printf '%s\n' "$listening_list"
-      md "Of those, $(processes "$listening" is) listening on a port:" ""
-      block "$listening_list"
-    fi
-    if [ "$buses" -gt 0 ]; then
-      note="Left out: the user's D-Bus session bus, which the user's systemd starts when a program first uses it."
-      echo "== $note"
-      md "$note" ""
-    fi
-    if [ "$system" -gt 0 ]; then
-      note="Left out: $(processes "$system") macOS started for itself (programs under /System or /usr/libexec that launchd runs, such as Spotlight's indexers)."
-      echo "== $note"
-      md "$note" ""
+      echo "== Left running: $(processes "$left") started by $whose $from"
+      [ "$left" -eq 0 ] || printf '%s\n' "$left_list"
+      if [ "$left" -eq 0 ]; then
+        md "Nothing started by $whose $from is still running." ""
+      else
+        md "$(processes "$left") started by $whose $from, still running:" ""
+        block "$left_list"
+      fi
+      if [ -z "$listening" ]; then
+        tr -d '\r' <"$errs2" >&2
+        warn "Can't tell which of them are listening on a port: witr all --listening exited $code."
+      elif [ "$listening" -gt 0 ]; then
+        echo "== Of those, listening on a port: $listening"
+        printf '%s\n' "$listening_list"
+        md "Of those, $(processes "$listening" is) listening on a port:" ""
+        block "$listening_list"
+      fi
+      if [ "$buses" -gt 0 ]; then
+        note="Left out: the user's D-Bus session bus, which the user's systemd starts when a program first uses it."
+        echo "== $note"
+        md "$note" ""
+      fi
+      if [ "$system" -gt 0 ]; then
+        note="Left out: $(processes "$system") macOS started for itself (programs under /System or /usr/libexec that launchd runs, such as Spotlight's indexers)."
+        echo "== $note"
+        md "$note" ""
+      fi
+
+      # witr's notes say when a list may be incomplete: processes it couldn't
+      # read, or listeners it can't see. The listening run repeats the first
+      # run's, so only its own notes are added.
+      notes=$({
+        tr -d '\r' <"$errs"
+        [ -z "$listening" ] || tr -d '\r' <"$errs2" | grep '^Note' || true
+      } | awk 'NF && !seen[$0]++')
+      if [ -n "$notes" ]; then
+        echo "== witr's notes on these lists"
+        printf '%s\n' "$notes"
+        n=$(count "$notes")
+        md "witr's notes on these lists:" ""
+        if [ "$n" -gt 20 ]; then
+          block "$(printf '%s\n' "$notes" | head -n 20)"
+          md "The first 20 of $n lines; the step's log has them all." ""
+        else
+          block "$notes"
+        fi
+      fi
     fi
   fi
 fi
@@ -297,9 +356,17 @@ fi
 } >>"$GITHUB_OUTPUT"
 
 failed=0
+# check <fail-on> <count> <message>: fails on a count above 0 that fail-on names.
 check() {
   if wants "$1" && [ "${2:-0}" -gt 0 ]; then
     annotate error "$3 (fail-on: $1)"
+    failed=1
+  fi
+}
+# unknown <fail-on> <message>: fails when fail-on names what couldn't be found out.
+unknown() {
+  if wants "$1"; then
+    annotate error "$2 (fail-on: $1)"
     failed=1
   fi
 }
@@ -307,4 +374,12 @@ check left-running "$left" "$(processes "${left:-0}" is) still running from this
 check listening "$listening" "$(processes "${listening:-0}" is) still listening on a port from this job"
 check busy "$busy" "$busy of the ports checked $(verb "${busy:-0}") in use"
 check warnings "$warnings" "witr has warnings for $warnings of the ports checked"
+if [ "$list_left" = 1 ]; then
+  [ -n "$left" ] || unknown left-running "couldn't tell what the job left running"
+  [ -n "$listening" ] || unknown listening "couldn't tell what the job left listening on a port"
+fi
+if [ "$unchecked" -gt 0 ]; then
+  unknown busy "witr couldn't check $unchecked of the ports"
+  unknown warnings "witr couldn't check $unchecked of the ports"
+fi
 exit "$failed"

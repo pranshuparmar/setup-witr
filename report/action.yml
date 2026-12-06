@@ -22,13 +22,14 @@ inputs:
     description: >-
       Fail the step when any of these hold, separated by spaces or commas: left-running (something the job
       started is still running), listening (something it started is still listening on a port), busy (a port
-      checked is in use), warnings (witr has warnings for a port checked). Empty never fails.
+      checked is in use), warnings (witr has warnings for a port checked). What can't be found out fails only
+      when fail-on needs it. Empty means the report fails only on invalid inputs.
     required: false
     default: ''
 
 outputs:
   busy:
-    description: How many of the ports checked are in use. Empty when no ports were given.
+    description: How many of the ports checked are in use. A port witr can't tell about isn't counted. Empty when no ports were given.
     value: ${{ steps.report.outputs.busy }}
   warnings:
     description: How many of the ports checked witr has warnings for. Empty when no ports were given.

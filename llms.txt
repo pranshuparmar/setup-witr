@@ -1,6 +1,6 @@
 # setup-witr
 
-> GitHub Actions for witr ("Why Is This Running?"). `uses: pranshuparmar/setup-witr@v1` installs witr on Linux, macOS and Windows runners, x64 and ARM64, checked against the release's SHA256SUMS and, where the release has them, its build attestations. `uses: pranshuparmar/setup-witr/report@v1` then puts what holds chosen ports and what the job left running into the job summary, and can fail the job on them.
+> GitHub Actions for witr ("Why Is This Running?"). `uses: pranshuparmar/setup-witr@v1` installs witr on Linux, macOS and Windows runners, x64 and ARM64, checked against the release's SHA256SUMS and, from witr 0.4.0 on, its build attestations. `uses: pranshuparmar/setup-witr/report@v1` then puts what holds chosen ports and what the job left running into the job summary, and can fail the job on them.
 
 ## Docs
 

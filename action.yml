@@ -10,7 +10,7 @@ inputs:
     required: false
     default: latest
   attestation:
-    description: Whether to check the download against the release's build attestations with the GitHub CLI. auto checks when the release has them and gh is installed, required fails unless the check passes, skip doesn't check.
+    description: Whether to check the download against the release's build attestations with the GitHub CLI. auto checks witr 0.4.0 and later, whose releases are signed, and fails when the check does (older releases are checked against SHA256SUMS only); required fails unless the check passes, older releases included; skip doesn't check.
     required: false
     default: auto
   token:

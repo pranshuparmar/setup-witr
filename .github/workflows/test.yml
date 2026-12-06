@@ -1,7 +1,9 @@
 name: Self-test
 
 on:
+  # Other branches are tested by their pull requests.
   push:
+    branches: [main]
   pull_request:
   workflow_dispatch:
   # Weekly as well, since GitHub updates its runner images and witr releases
@@ -21,7 +23,24 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - run: shellcheck -x scripts/*.sh
+      - run: shellcheck -x scripts/*.sh tests/*.sh
+
+  # The scripts against stand-ins for witr, curl and gh, for what no runner
+  # shows (see tests/stubs.sh). On macOS with macOS's own bash 3.2.
+  stubs:
+    name: stand-ins / ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v7
+      - run: |
+          sh=bash
+          [ "$RUNNER_OS" = macOS ] && sh=/bin/bash
+          "$sh" --version | head -n 1
+          "$sh" tests/stubs.sh
 
   install:
     name: ${{ matrix.os }} / ${{ matrix.version }}
@@ -147,11 +166,18 @@ jobs:
           }
           base=https://github.com/cli/cli/releases/download/v2.106.0
 
-          # witr's releases have no build attestations yet; gh's own archives do.
+          # witr's releases have no build attestations yet; gh's own archives
+          # do, made by its deployment workflow run from its trunk branch.
           file=$tmp/gh_linux_arm64.tar.gz
           curl -fsSL -o "$file" "$base/gh_2.106.0_linux_arm64.tar.gz"
+          signed=(--workflow .github/workflows/deployment.yml --ref refs/heads/trunk)
           if command -v gh >/dev/null 2>&1; then
             WITR_ATTESTATION=required bash scripts/attest.sh "$file" cli/cli "gh's linux_arm64 archive"
+            WITR_ATTESTATION=required bash scripts/attest.sh "${signed[@]}" "$file" cli/cli "gh's linux_arm64 archive"
+            # The right file, from another workflow run than the one asked for.
+            expect_fail 'failed its build attestation check' \
+              env WITR_ATTESTATION=auto bash scripts/attest.sh --workflow .github/workflows/deployment.yml --ref refs/tags/v2.106.0 \
+              "$file" cli/cli "gh's linux_arm64 archive"
           else
             echo "No GitHub CLI on this runner, so only the lookup is checked"
             WITR_ATTESTATION=auto bash scripts/attest.sh "$file" cli/cli "gh's linux_arm64 archive" | sed 's/^::/(expected) /'
@@ -159,6 +185,9 @@ jobs:
           printf 'x' >>"$file"
           expect_fail 'has no build attestations' \
             env WITR_ATTESTATION=required bash scripts/attest.sh "$file" cli/cli "a changed copy"
+          # A release that should be attested refuses a changed copy in auto too.
+          expect_fail 'has no build attestations, but its release should have them' \
+            env WITR_ATTESTATION=auto bash scripts/attest.sh --expected --tag v2.106.0 "${signed[@]}" "$file" cli/cli "a changed copy"
 
           # gh's checksums file has only a release attestation (from an
           # immutable release), which isn't build provenance.
@@ -451,7 +480,7 @@ jobs:
           ref: staging
           path: witr-src
 
-      - uses: actions/setup-go@v6
+      - uses: actions/setup-go@v7
         with:
           go-version-file: witr-src/go.mod
           cache: false
