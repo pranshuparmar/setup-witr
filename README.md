@@ -284,7 +284,7 @@ witr exits with a code that says what it found, and anything but 0 fails a step:
 
 ### Container jobs
 
-In a job that runs inside a container (`container:`), witr runs in that container and sees only its processes, not the runner's. The image needs `bash` and `curl`.
+In a job that runs inside a container (`container:`), witr runs in that container and sees only its processes, not the runner's. The image needs `bash` and `curl`, and the GitHub CLI to check [attestations](#checksums-and-attestations) fully; without it the setup action says so in a notice.
 
 ### Service containers
 
@@ -300,7 +300,7 @@ On macOS 27 and later, macOS can hide other users' sockets from witr without roo
 
 The download is checked against the `SHA256SUMS` file published with the same release, so a corrupt or altered download fails the step and nothing is installed. On its own that can't catch a release that was itself tampered with, since both come from the same place.
 
-Build attestations close that gap: GitHub's signed record that a file was built by the witr repository's own release workflow. witr's releases are signed from 0.4.0 on, and for those the setup action checks the download with `gh attestation verify` before installing it, requiring that witr's release workflow (`.github/workflows/release.yml`) built it for that release's tag. A download that has no attestations, or that the check refuses, fails the step with `attestation: auto` too, and nothing is installed. gh also refuses when it can't reach GitHub or Sigstore to check, for example from a self-hosted runner behind a firewall; there, `attestation: skip` installs without the check. When the check can't run at all (no GitHub CLI, or no answer from GitHub's API), `auto` checks against `SHA256SUMS` only and says so in a notice, while `required` fails.
+Build attestations close that gap: GitHub's signed record that a file was built by the witr repository's own release workflow. witr's releases are signed from 0.4.0 on, and for those the setup action checks the download with `gh attestation verify` before installing it, requiring that witr's release workflow (`.github/workflows/release.yml`) built it for that release's tag. A download that has no attestations, or that the check refuses, fails the step with `attestation: auto` too, and nothing is installed. gh also refuses when it can't reach GitHub or Sigstore to check, for example from a self-hosted runner behind a firewall; there, `attestation: skip` installs without the check. When the check can't run, `auto` goes on with a notice and `required` fails. That happens without the GitHub CLI, which most container jobs' images don't have: the download has still been looked up, and one with no attestations is refused, but gh hasn't checked who signed them. It also happens when GitHub's API doesn't answer the lookup, and then the download is checked against `SHA256SUMS` only.
 
 Only build provenance counts. The release attestations GitHub adds to immutable releases only show that a file hasn't changed since it was published, not who built it. Releases before 0.4.0, including 0.3.4, have no build attestations and are checked against `SHA256SUMS` only; `attestation: required` refuses them.
 
