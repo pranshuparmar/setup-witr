@@ -93,7 +93,7 @@ published() {
   local ts=''
   [ -n "$tag" ] || return 0
   if [ "$(api "https://api.github.com/repos/$repo/releases/tags/$tag" "$body")" = 200 ]; then
-    ts=$(sed -n 's/.*"published_at"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$body" | head -n 1)
+    ts=$(sed -n 's/.*"published_at"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$body" | sed -n 1p)
   fi
   [ -n "$ts" ] || return 0
   # BSD date (macOS) first: GNU date refuses -j, while BSD date's -d means
@@ -135,8 +135,14 @@ token_allowed || unchecked "$what has build attestations, but checking them need
 args=(--repo "$repo")
 [ -z "$workflow" ] || args+=(--signer-workflow "$repo/$workflow")
 [ -z "$ref" ] || args+=(--source-ref "$ref")
-if [ -n "$workflow$ref" ] && ! gh attestation verify --help 2>&1 | grep -q -- --source-ref; then
-  unchecked "$what has build attestations, but this GitHub CLI is too old to check which workflow made them (it needs --signer-workflow and --source-ref)"
+if [ -n "$workflow$ref" ]; then
+  # Read whole, not piped to grep -q: grep stopping at the first match can
+  # cut gh off mid-write, and pipefail would count that as gh failing.
+  help=$(gh attestation verify --help 2>&1) || true
+  case $help in
+    *--source-ref*) ;;
+    *) unchecked "$what has build attestations, but this GitHub CLI is too old to check which workflow made them (it needs --signer-workflow and --source-ref)" ;;
+  esac
 fi
 
 on=''

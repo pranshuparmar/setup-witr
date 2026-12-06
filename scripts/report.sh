@@ -157,7 +157,7 @@ if [ -n "$ports" ]; then
     case $code in
       0) state='in use' busy=$((busy + 1)) ;;
       1 | 6) state='in use, with warnings' busy=$((busy + 1)) warnings=$((warnings + 1)) ;;
-      2) state='free' out=$(printf '%s\n' "$out" | head -n 1) ;;
+      2) state='free' out=${out%%$'\n'*} ;;
       3)
         # witr exits 3 when it finds a socket on the port but can't see whose
         # it is, and also, on macOS, when other users' sockets are hidden from
@@ -338,7 +338,7 @@ if [ "$list_left" = 1 ]; then
         n=$(count "$notes")
         md "witr's notes on these lists:" ""
         if [ "$n" -gt 20 ]; then
-          block "$(printf '%s\n' "$notes" | head -n 20)"
+          block "$(printf '%s\n' "$notes" | sed -n 1,20p)"
           md "The first 20 of $n lines; the step's log has them all." ""
         else
           block "$notes"

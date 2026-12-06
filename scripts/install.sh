@@ -39,7 +39,9 @@ find_latest() {
   tag=''
   body=$(mktemp "$(temp_dir)/latest.XXXXXX")
   if [ "$(api "https://api.github.com/repos/$repo/releases/latest" "$body")" = 200 ]; then
-    tag=$(sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$body" | head -n 1)
+    # sed -n 1p, not head: it reads to the end, so nothing is cut off
+    # mid-write for pipefail to see as a failure.
+    tag=$(sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$body" | sed -n 1p)
   fi
   rm -f "$body"
   if [ -z "$tag" ]; then

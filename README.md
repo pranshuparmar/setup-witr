@@ -26,19 +26,20 @@ From a run on `ubuntu-latest`:
 ```
 Target      : nginx
 
-Process     : nginx (pid 2126) {forked}
+Process     : nginx (pid 2418) {forked}
 User        : root
 Security    : AppArmor docker-default (enforce)
-Container   : docker: c88a0e80dab345e0810ec5ee21d59599_nginxalpine_dfe7a6 (id 4acdb6f027f9)
+Container   : docker: 3e7104a4444e49d0a121ce4ac273f048_nginxalpine_20b6db (id a1c82c1e7a9b)
 Image       : nginx:alpine
 Published   : 0.0.0.0:8080->80/tcp, [::]:8080->80/tcp
 Command     : nginx: master process nginx -g daemon off;
-Started     : just now (Tue 2026-12-01 12:38:03 +00:00)
+Started     : just now (Sun 2026-12-06 04:52:55 +00:00)
 
 Why It Exists :
-  systemd (pid 1) → ? (original parent exited) → containerd-shim-runc-v2 (pid 2103) → nginx (pid 2126)
+  systemd (pid 1) → ? (original parent exited) → containerd-shim-runc-v2 (pid 2394) → nginx (pid 2418)
 
 Source      : docker (container)
+Logs        : docker logs 3e7104a4444e49d0a121ce4ac273f048_nginxalpine_20b6db
 
 Warnings    :
   • Process is running as root

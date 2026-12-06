@@ -337,6 +337,15 @@ run 'a gh too old to pin the workflow, auto' 0 attest.sh -- --workflow .github/w
 log_has '::notice title=setup-witr::.*too old to check which workflow made them'
 run 'a gh too old to pin the workflow, required' 1 attest.sh WITR_ATTESTATION=required -- --workflow .github/workflows/release.yml \
   "$file" owner/repo 'the download'
+# Help longer than a pipe holds, with the flag near the top: a reader that
+# stopped at the first match would cut gh off mid-write, and pipefail would
+# count that as gh failing.
+awk 'BEGIN { print "--signer-workflow --source-ref"; for (i = 0; i < 40000; i++) print "a long help text, past what a pipe holds" }' \
+  >"$work/web/gh-verify-help"
+run 'a gh with long help' 0 attest.sh -- --workflow .github/workflows/release.yml --ref refs/tags/v9.9.9 \
+  "$file" owner/repo 'the download'
+log_has 'Attestation OK'
+log_lacks 'too old'
 rm "$work/web/gh-verify-help"
 
 attestations 500
