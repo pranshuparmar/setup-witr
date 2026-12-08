@@ -8,7 +8,9 @@ so a job can ask what holds a port and what started a process, and a companion a
 
 [![Marketplace](https://img.shields.io/github/v/release/pranshuparmar/setup-witr?label=Marketplace&style=flat-square)](https://github.com/marketplace/actions/setup-witr) [![Self-test](https://img.shields.io/github/actions/workflow/status/pranshuparmar/setup-witr/test.yml?branch=main&event=push&label=self-test&style=flat-square)](https://github.com/pranshuparmar/setup-witr/actions/workflows/test.yml) [![Runners](https://img.shields.io/badge/runners-linux%20%7C%20macos%20%7C%20windows-blue?style=flat-square)](#runners) [![FreeBSD in a VM](https://img.shields.io/badge/in%20vm-freebsd-blue?style=flat-square)](#use-witr-on-freebsd) [![witr stars](https://img.shields.io/github/stars/pranshuparmar/witr?label=witr&style=flat-square)](https://github.com/pranshuparmar/witr)
 
-🔌 [**Busy ports**](#explain-address-already-in-use-when-tests-fail) explained when tests fail &nbsp;·&nbsp; 📋 [**Job summary**](#the-report-action) of ports and what a job left running &nbsp;·&nbsp; ⚡ [**One line**](#usage) to install: `uses: pranshuparmar/setup-witr@v1`
+🔌 [**Busy ports**](#explain-address-already-in-use-when-tests-fail) explained when tests fail &nbsp;·&nbsp; 📋 [**Job summary**](#the-report-action) of ports and what a job left running &nbsp;·&nbsp; ⚡ [**One line**](#usage) to install
+
+<img width="2464" height="1160" alt="setup-witr-readme-hero" src="https://github.com/user-attachments/assets/42d8aae1-905b-411d-b6ac-3e760f8dd506" />
 
 </div>
 
