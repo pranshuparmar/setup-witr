@@ -115,7 +115,7 @@ The summary has:
 
 It only reads: it never stops anything and never runs witr with sudo.
 
-The step fails on invalid inputs, and otherwise only on what `fail-on` names. What the report can't find out, such as a port witr couldn't check or a list it couldn't make, is a warning on the run's page, and fails the step only when `fail-on` needs it. witr's notes on the lists, such as processes it couldn't read, are in the summary under them.
+The step fails on invalid inputs, and otherwise only on what `fail-on` names. What the report can't find out, such as whether a port is in use or a list it couldn't make, is a warning on the run's page, and fails the step only when `fail-on` needs it. witr's notes on the lists, such as processes it couldn't read, are in the summary under them.
 
 ### Report inputs
 
@@ -295,7 +295,7 @@ A port published by a service container is held on the runner by Docker's `docke
 
 GitHub's macOS runners run macOS 26 (`macos-latest`) and macOS 15 (`macos-15-intel`) as of December 2026. There witr sees other users' listeners without root; only details such as a root process's working directory need sudo.
 
-On macOS 27 and later, macOS can hide other users' sockets from witr without root: it does for a copy of witr that was re-signed (ad hoc or with a self-signed certificate), and for witr started by a program that is only ad-hoc signed, such as a Homebrew tool or a Go program. There, a port that none of your own processes uses says "other users' sockets are hidden from witr" and exits 3, because witr can't tell whether another user's process holds it; run witr with sudo, as above, to see. The report shows such a port as "can't tell", with a warning, and doesn't count it as in use.
+On macOS 27 and later, macOS can hide other users' sockets from witr without root: it does for a copy of witr that was re-signed (ad hoc or with a self-signed certificate), and for witr started by a program that is only ad-hoc signed, such as a Homebrew tool or a Go program. There, a port that none of your own processes uses says "other users' sockets are hidden from witr" and exits 3, because witr can't tell whether another user's process holds it; run witr with sudo, as above, to see. The report shows such a port as "can't tell", with a warning, and doesn't count it as in use; `fail-on: busy` fails on it, since whether it's free can't be found out.
 
 ### Checksums and attestations
 

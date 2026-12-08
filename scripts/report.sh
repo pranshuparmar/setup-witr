@@ -45,7 +45,8 @@ wants() {
 
 ports=''
 for p in $(words "${WITR_PORTS:-}"); do
-  if ! [[ $p =~ ^[0-9]+$ ]] || [ "$p" -lt 1 ] || [ "$p" -gt 65535 ]; then
+  # At most 5 digits first: bash can't compare longer numbers.
+  if ! [[ $p =~ ^[0-9]{1,5}$ ]] || [ "$p" -lt 1 ] || [ "$p" -gt 65535 ]; then
     fail "invalid port '$p' in ports"
   fi
   ports="$ports $p"
@@ -81,9 +82,6 @@ block() {
   md '````' "$1" '````' ''
 }
 
-pids() {
-  awk '{ s = $0; while (match(s, /\(pid [0-9]+\)/)) { print substr(s, RSTART + 5, RLENGTH - 6); s = substr(s, RSTART + RLENGTH) } }'
-}
 last_pid() {
   awk '{ s = $0; p = ""; while (match(s, /\(pid [0-9]+\)/)) { p = substr(s, RSTART + 5, RLENGTH - 6); s = substr(s, RSTART + RLENGTH) } if (p != "") print p }'
 }
@@ -119,7 +117,11 @@ launchd_children() {
     if (n == 2 && first == 1) print p }'
 }
 
-# The PIDs, as witr sees them, of this script and the processes above it.
+# This script and the processes above it, as witr sees them, one per line:
+# "<pid> step" for this step's own processes, the shells the runner started
+# for it and this script, and "<pid> runner" for the runner's processes above
+# them (Runner.Worker and up, or pid 1 outside a runner). What earlier steps
+# left running can end up under those, such as orphans under pid 1.
 own_pids() {
   local p=$$ top=$$
   if [ "${RUNNER_OS:-}" = Windows ] && [ -r "/proc/$$/winpid" ]; then
@@ -128,11 +130,19 @@ own_pids() {
     # takes over above the first of them.
     while [ "$p" != 1 ] && [ -r "/proc/$p/winpid" ]; do
       top=$(cat "/proc/$p/winpid")
-      echo "$top"
+      echo "$top step"
       p=$(cat "/proc/$p/ppid" 2>/dev/null) || break
     done
   fi
-  witr --pid "$top" --short 2>/dev/null | tr -d '\r' | pids || true
+  witr --pid "$top" --short 2>/dev/null | tr -d '\r' | awk '{
+    n = 0; worker = 0; s = $0
+    while (match(s, /[^ ]+ \(pid [0-9]+\)/)) {
+      m = substr(s, RSTART, RLENGTH); s = substr(s, RSTART + RLENGTH)
+      match(m, /\(pid [0-9]+\)/); pid[++n] = substr(m, RSTART + 5, RLENGTH - 6)
+      if (tolower(m) ~ /^runner\.worker(\.exe)? /) worker = n
+    }
+    for (i = 1; i <= n; i++) print pid[i], ((i <= worker || pid[i] == "1") ? "runner" : "step")
+  }' || true
 }
 verb() {
   if [ "$1" = 1 ]; then echo is; else echo are; fi
@@ -154,7 +164,9 @@ warn() {
 md "## witr report" ""
 
 busy='' warnings=''
-unchecked=0
+# Ports witr couldn't tell about: whether they're in use, and whether it has
+# warnings for them (it can't when what holds the port is hidden from it).
+untold_busy=0 untold_warnings=0
 if [ -n "$ports" ]; then
   busy=0 warnings=0
   md "### Ports" ""
@@ -175,17 +187,20 @@ if [ -n "$ports" ]; then
         # tell whether the port is free.
         if grep -qiE 'socket (was )?found' <<<"$out"; then
           state='in use by a process hidden from this user' busy=$((busy + 1))
+          untold_warnings=$((untold_warnings + 1))
         else
           case $out in
             *"sockets are hidden"*) why="other users' sockets are hidden from witr" ;;
             *) why="witr exited 3: what holds it is hidden from this user" ;;
           esac
           state="can't tell: $why"
+          untold_busy=$((untold_busy + 1)) untold_warnings=$((untold_warnings + 1))
           problem="Port $p: can't tell whether it's in use: $why. Running witr with sudo can check."
         fi
         ;;
       *)
-        state="not checked: witr exited $code" unchecked=$((unchecked + 1))
+        state="not checked: witr exited $code"
+        untold_busy=$((untold_busy + 1)) untold_warnings=$((untold_warnings + 1))
         problem="Port $p wasn't checked: witr exited $code"
         ;;
     esac
@@ -247,21 +262,31 @@ if [ "$list_left" = 1 ]; then
     witr "$@" --since "$(since)" >"$lst" 2>"$errs"
     code=$?
     set -e
-    if [ "$code" -ne 0 ]; then
+    if [ "$code" -eq 4 ]; then
+      # Bad input: witr says which, such as a since it can't read.
+      err=$(tr -d '\r' <"$errs" | sed -n 's/^Error: //p' | sed -n 1p)
+      fail "witr all refused the report's inputs: ${err:-it exited 4}"
+    elif [ "$code" -ne 0 ]; then
       tr -d '\r' <"$errs" >&2
       warn "Can't list what the job left running: witr all exited $code."
     else
       all=$(tr -d '\r' <"$lst")
 
       # This step's own shells are running too: this script's ancestors that
-      # started in the window, and whatever runs under them.
+      # started in the window, and whatever runs under them. The runner's own
+      # processes above the step can be listed too, when since reaches back
+      # before they started; only their own lines go, since what earlier
+      # steps left running can be under them.
       listed=" $(printf '%s\n' "$all" | last_pid | tr '\n' ' ') "
-      skip=' '
-      for p in $(own_pids); do
+      skip=' ' runner=' '
+      while read -r p kind; do
+        [ -n "$p" ] || continue
         case $listed in
-          *" $p "*) skip="$skip$p " ;;
+          *" $p "*)
+            if [ "$kind" = step ]; then skip="$skip$p "; else runner="$runner$p "; fi
+            ;;
         esac
-      done
+      done <<<"$(own_pids)"
       # macOS starts its own background services as the runner's user while
       # a job runs, such as Spotlight's mdworker_shared indexing the files the
       # job writes. They're launchd's own children running a program that's
@@ -294,12 +319,14 @@ if [ "$list_left" = 1 ]; then
         skip="$skip$p " services=$((services + 1))
       done
       theirs() {
-        awk -v skip="$skip" '{
-          s = $0; keep = 1
+        awk -v skip="$skip" -v runner="$runner" '{
+          s = $0; keep = 1; last = ""
           while (match(s, /\(pid [0-9]+\)/)) {
-            if (index(skip, " " substr(s, RSTART + 5, RLENGTH - 6) " ")) { keep = 0; break }
+            last = substr(s, RSTART + 5, RLENGTH - 6)
+            if (index(skip, " " last " ")) { keep = 0; break }
             s = substr(s, RSTART + RLENGTH)
           }
+          if (keep && last != "" && index(runner, " " last " ")) keep = 0
           if (keep && $0 != "") print
         }'
       }
@@ -401,8 +428,10 @@ if [ "$list_left" = 1 ]; then
   [ -n "$left" ] || unknown left-running "couldn't tell what the job left running"
   [ -n "$listening" ] || unknown listening "couldn't tell what the job left listening on a port"
 fi
-if [ "$unchecked" -gt 0 ]; then
-  unknown busy "witr couldn't check $unchecked of the ports"
-  unknown warnings "witr couldn't check $unchecked of the ports"
+if [ "$untold_busy" -gt 0 ]; then
+  unknown busy "witr couldn't tell whether $untold_busy of the ports checked $(verb "$untold_busy") in use"
+fi
+if [ "$untold_warnings" -gt 0 ]; then
+  unknown warnings "witr couldn't tell whether it has warnings for $untold_warnings of the ports checked"
 fi
 exit "$failed"

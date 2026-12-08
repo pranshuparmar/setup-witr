@@ -84,7 +84,9 @@ case ${1:-} in
     cat "$d/port-$2.out"
     exit "$(cat "$d/port-$2.code")"
     ;;
-  --pid) echo "bash (pid $2)" ;;
+  --pid)
+    if [ -f "$d/pid-chain" ]; then sed "s/SELF/$2/" "$d/pid-chain"; else echo "bash (pid $2)"; fi
+    ;;
   all)
     printf '%s\n' "$*" >>"$d/calls"
     k=all
@@ -199,11 +201,19 @@ output_is busy 2
 log_has '== Port 7001: in use by a process hidden from this user'
 log_has '2 of the ports checked are in use \(fail-on: busy\)'
 
-run "macOS hiding other users' sockets" 0 report.sh WITR_PORTS='7003 7007' WITR_LEFT_RUNNING=false WITR_FAIL_ON=busy
+run "macOS hiding other users' sockets" 0 report.sh WITR_PORTS='7003 7007' WITR_LEFT_RUNNING=false
 output_is busy 0
 log_has "== Port 7003: can't tell: other users' sockets are hidden from witr"
 log_has "::warning title=setup-witr::Port 7003: can't tell whether it's in use"
 summary_has "#### Port 7003: can't tell"
+
+# What can't be found out fails when fail-on needs it.
+run "macOS hiding other users' sockets, with fail-on busy" 1 report.sh WITR_PORTS='7003 7007' WITR_LEFT_RUNNING=false WITR_FAIL_ON=busy
+output_is busy 0
+log_has "witr couldn't tell whether 1 of the ports checked is in use \(fail-on: busy\)"
+run "a socket whose owner witr can't see, with fail-on warnings" 1 report.sh WITR_PORTS=7001 WITR_LEFT_RUNNING=false WITR_FAIL_ON=warnings
+output_is warnings 0
+log_has "witr couldn't tell whether it has warnings for 1 of the ports checked \(fail-on: warnings\)"
 
 run 'ports witr exits 4 and 5 for, without fail-on' 0 report.sh WITR_PORTS='7004,7005' WITR_LEFT_RUNNING=false
 output_is busy 0
@@ -211,7 +221,7 @@ log_has '::warning title=setup-witr::Port 7004 wasn.t checked: witr exited 4'
 log_has '::warning title=setup-witr::Port 7005 wasn.t checked: witr exited 5'
 
 run 'a port witr exits 5 for, with fail-on busy' 1 report.sh WITR_PORTS=7005 WITR_LEFT_RUNNING=false WITR_FAIL_ON=busy
-log_has "witr couldn't check 1 of the ports \(fail-on: busy\)"
+log_has "witr couldn't tell whether 1 of the ports checked is in use \(fail-on: busy\)"
 
 run 'a port with warnings, with fail-on warnings' 1 report.sh WITR_PORTS=7006 WITR_LEFT_RUNNING=false WITR_FAIL_ON=warnings
 output_is busy 1
@@ -224,6 +234,11 @@ cd "$work" || exit 1
 run 'a * in ports' 1 report.sh 'WITR_PORTS=*' WITR_LEFT_RUNNING=false
 cd "$root" || exit 1
 log_has "invalid port '\*' in ports"
+
+# Too long for bash to compare as a number.
+run 'a 20-digit port' 1 report.sh WITR_PORTS=99999999999999999999 WITR_LEFT_RUNNING=false
+log_has "invalid port '99999999999999999999' in ports"
+log_lacks 'integer expression'
 
 run 'an invalid fail-on' 1 report.sh WITR_PORTS=7007 WITR_FAIL_ON=sometimes
 log_has "invalid fail-on 'sometimes'"
@@ -276,7 +291,43 @@ log_has 'Left out: 1 process Windows started for itself'
 log_has 'mytask\.exe \(pid 9400\)'
 log_lacks 'svchost\.exe \(pid 9248\)'
 log_lacks 'backgroundTaskHost'
+
+# A since from before the runner's own processes started lists them, pid 1
+# included. Only the step's own processes take what runs under them along:
+# what earlier steps left running ends up under pid 1.
+echo 'tini (pid 1) → Runner.Listener (pid 7) → Runner.Worker (pid 8) → bash (pid 9) → bash (pid SELF)' >"$work/witr/pid-chain"
+cat >"$work/witr/all.out" <<'EOF'
+tini (pid 1)
+tini (pid 1) → Runner.Listener (pid 7)
+tini (pid 1) → Runner.Listener (pid 7) → Runner.Worker (pid 8)
+tini (pid 1) → Runner.Listener (pid 7) → Runner.Worker (pid 8) → bash (pid 9)
+tini (pid 1) → Runner.Listener (pid 7) → Runner.Worker (pid 8) → bash (pid 9) → cat (pid 10)
+tini (pid 1) → sleep (pid 40)
+tini (pid 1) → python3 (pid 41)
+EOF
+run "the runner's own processes, with a since before they started" 1 report.sh WITR_SINCE=30m WITR_FAIL_ON=left-running
+output_is left-running 2
+log_has 'sleep \(pid 40\)'
+log_has 'python3 \(pid 41\)'
+log_lacks 'Runner\.|cat \(pid 10\)|^tini \(pid 1\)$'
+# Without a Runner.Worker above the step, such as outside a runner, pid 1
+# is still only left out itself.
+echo 'tini (pid 1) → bash (pid SELF)' >"$work/witr/pid-chain"
+printf '%s\n' 'tini (pid 1)' 'tini (pid 1) → sleep (pid 40)' >"$work/witr/all.out"
+run 'pid 1 above the step, with no runner' 1 report.sh WITR_SINCE=30m WITR_FAIL_ON=left-running
+output_is left-running 1
+log_has 'sleep \(pid 40\)'
+rm "$work/witr/pid-chain"
 mv "$work/witr/all.keep" "$work/witr/all.out"
+
+# A since witr can't read is an invalid input, whatever fail-on is.
+cp "$work/witr/all.err" "$work/witr/all.err.keep"
+echo 4 >"$work/witr/all.code"
+echo 'Error: invalid --since "yesterday": use a duration (90m, 1h, 2d) or a time (2026-11-29 10:00)' >"$work/witr/all.err"
+run 'an invalid since' 1 report.sh WITR_SINCE=yesterday
+log_has "witr all refused the report's inputs: invalid --since \"yesterday\""
+echo 0 >"$work/witr/all.code"
+mv "$work/witr/all.err.keep" "$work/witr/all.err"
 
 echo 5 >"$work/witr/all.code"
 echo 'Error: internal error' >"$work/witr/all.err"

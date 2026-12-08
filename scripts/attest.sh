@@ -72,6 +72,7 @@ unchecked() {
   exit 0
 }
 
+need_sha256
 digest=$(sha256 "$file")
 body=$(mktemp "$(temp_dir)/attestations.XXXXXX")
 trap 'rm -f "$body"' EXIT

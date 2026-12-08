@@ -60,6 +60,7 @@ if [ -z "${GITHUB_PATH:-}" ] || [ -z "${GITHUB_OUTPUT:-}" ]; then
 fi
 command -v curl >/dev/null 2>&1 ||
   fail "curl isn't installed, and setup-witr needs it to download witr: add it to the runner, or to the job's container image"
+need_sha256
 
 # The report action counts what the job starts from here on.
 if [ -n "${GITHUB_ENV:-}" ] && [ -z "${SETUP_WITR_STARTED:-}" ]; then

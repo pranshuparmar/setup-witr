@@ -417,8 +417,8 @@ jobs:
             0 | 1 | 6) ;;
             *) echo "::error::witr --port 8774 exited $code"; exit 1 ;;
           esac
-          # By PID: Node 24 renames its main thread, so witr can show the
-          # server as MainThread rather than node.
+          # By PID rather than name: before 0.4.0, witr showed Node 24's
+          # server as MainThread, the name of its main thread.
           grep -q "(pid $pid)" <<<"$out" || { echo "::error::witr --port 8774 didn't find the node server (pid $pid)"; exit 1; }
 
       - id: report

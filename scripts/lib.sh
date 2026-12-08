@@ -33,6 +33,13 @@ temp_dir() {
   printf '%s' "$t"
 }
 
+# Fails unless sha256 below can work. Call it outside $(...), where a failure
+# would be captured rather than shown.
+need_sha256() {
+  command -v sha256sum >/dev/null 2>&1 || command -v shasum >/dev/null 2>&1 ||
+    fail "neither sha256sum nor shasum is installed, so downloads can't be checked: add one to the runner, or to the job's container image"
+}
+
 sha256() {
   if command -v sha256sum >/dev/null 2>&1; then
     sha256sum "$1" | awk '{ print $1 }'
