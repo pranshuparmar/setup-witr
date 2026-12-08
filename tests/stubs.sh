@@ -259,6 +259,25 @@ log_has 'started by any user since 45s'
 run 'another user' 0 report.sh WITR_USER=builder
 calls_have '^all --short --user builder --since' "$work/witr/calls"
 
+# Windows: a service the service manager started for the user mid-job, with
+# a helper under it, is left out; a job's task under an svchost.exe that was
+# already running isn't.
+cp "$work/witr/all.out" "$work/witr/all.keep"
+cat >"$work/witr/all.out" <<'EOF'
+? (parent pid 2384 exited) → bash.exe (pid 10060) → python.exe (pid 6936)
+? (parent pid 2384 exited) → bash.exe (pid 10060)
+wininit.exe (pid 864) → services.exe (pid 984) → svchost.exe (pid 9248)
+wininit.exe (pid 864) → services.exe (pid 984) → svchost.exe (pid 9248) → backgroundTaskHost.exe (pid 9301)
+wininit.exe (pid 864) → services.exe (pid 984) → svchost.exe (pid 1500) → mytask.exe (pid 9400)
+EOF
+run "Windows' own services" 1 report.sh WITR_FAIL_ON=left-running
+output_is left-running 3
+log_has 'Left out: 1 process Windows started for itself'
+log_has 'mytask\.exe \(pid 9400\)'
+log_lacks 'svchost\.exe \(pid 9248\)'
+log_lacks 'backgroundTaskHost'
+mv "$work/witr/all.keep" "$work/witr/all.out"
+
 echo 5 >"$work/witr/all.code"
 echo 'Error: internal error' >"$work/witr/all.err"
 run 'witr all failing, without fail-on' 0 report.sh

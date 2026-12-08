@@ -102,6 +102,16 @@ session_buses() {
       if (manager != 1) print substr(m, RSTART + 5, RLENGTH - 6)
     } }' | sort -u
 }
+# The PIDs of listed svchost.exe processes that Windows' service manager
+# (services.exe) started directly: services Windows runs for the user.
+# Only ones listed themselves: a job's process under an svchost.exe that was
+# already running, such as a scheduled task, still counts.
+windows_services() {
+  awk '{ s = tolower($0)
+    if (match(s, /services\.exe \(pid [0-9]+\) → svchost\.exe \(pid [0-9]+\)[[:space:]]*$/)) {
+      m = substr(s, RSTART, RLENGTH); sub(/.*svchost\.exe \(pid /, "", m); sub(/\).*/, "", m); print m
+    } }' | sort -u
+}
 # The PIDs of processes whose chain is just launchd (pid 1) and themselves.
 launchd_children() {
   awk '{ s = $0; n = 0
@@ -275,6 +285,14 @@ if [ "$list_left" = 1 ]; then
       for p in $(printf '%s\n' "$all" | session_buses); do
         skip="$skip$p " buses=$((buses + 1))
       done
+      # On Windows the service manager starts services as the runner's user
+      # while a job runs, such as its per-user services, each in an
+      # svchost.exe. No job starts svchost.exe itself; what runs under one
+      # that's left out is Windows' too.
+      services=0
+      for p in $(printf '%s\n' "$all" | windows_services); do
+        skip="$skip$p " services=$((services + 1))
+      done
       theirs() {
         awk -v skip="$skip" '{
           s = $0; keep = 1
@@ -321,6 +339,11 @@ if [ "$list_left" = 1 ]; then
       fi
       if [ "$system" -gt 0 ]; then
         note="Left out: $(processes "$system") macOS started for itself (programs under /System or /usr/libexec that launchd runs, such as Spotlight's indexers)."
+        echo "== $note"
+        md "$note" ""
+      fi
+      if [ "$services" -gt 0 ]; then
+        note="Left out: $(processes "$services") Windows started for itself (services that Windows' service manager, services.exe, runs in svchost.exe for the user)."
         echo "== $note"
         md "$note" ""
       fi
