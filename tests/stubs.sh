@@ -195,6 +195,7 @@ port 7004 'Error: invalid port' 4
 port 7005 'Error: internal error' 5
 port 7006 'Target      : nginx' 1
 port 7007 'No process is listening on port 7007' 2
+port 7008 'Error: socket found but owning process not detected (no process on this system holds it)' 2
 
 run "a socket witr found but whose owner it can't see" 1 report.sh WITR_PORTS='7001 7002' WITR_LEFT_RUNNING=false WITR_FAIL_ON=busy
 output_is busy 2
@@ -206,6 +207,12 @@ output_is busy 0
 log_has "== Port 7003: can't tell: other users' sockets are hidden from witr"
 log_has "::warning title=setup-witr::Port 7003: can't tell whether it's in use"
 summary_has "#### Port 7003: can't tell"
+
+# Exit 2 for a socket no process on this system holds: in use all the same.
+run 'a socket held from outside this system, with fail-on busy' 1 report.sh WITR_PORTS='7007 7008' WITR_LEFT_RUNNING=false WITR_FAIL_ON=busy
+output_is busy 1
+log_has '== Port 7007: free'
+log_has '== Port 7008: in use, held from outside this system'
 
 # What can't be found out fails when fail-on needs it.
 run "macOS hiding other users' sockets, with fail-on busy" 1 report.sh WITR_PORTS='7003 7007' WITR_LEFT_RUNNING=false WITR_FAIL_ON=busy
@@ -273,6 +280,10 @@ log_has 'started by any user since 45s'
 
 run 'another user' 0 report.sh WITR_USER=builder
 calls_have '^all --short --user builder --since' "$work/witr/calls"
+
+# A clock set back since setup-witr ran still gives witr a since it takes.
+run 'a start time in the future' 0 report.sh SETUP_WITR_STARTED=$(($(date +%s) + 3600))
+calls_have '^all --short --user .* --since 1s$' "$work/witr/calls"
 
 # Windows: a service the service manager started for the user mid-job, with
 # a helper under it, is left out; a job's task under an svchost.exe that was

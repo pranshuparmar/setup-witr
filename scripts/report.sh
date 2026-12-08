@@ -179,7 +179,18 @@ if [ -n "$ports" ]; then
     case $code in
       0) state='in use' busy=$((busy + 1)) ;;
       1 | 6) state='in use, with warnings' busy=$((busy + 1)) warnings=$((warnings + 1)) ;;
-      2) state='free' out=${out%%$'\n'*} ;;
+      2)
+        # witr exits 2 as well for a socket no process on this system holds,
+        # when nothing is hidden from it (as root, on Windows, and on macOS
+        # unless macOS hides other users' sockets): something outside holds
+        # it, such as a process in another PID namespace, or the kernel.
+        if grep -qiE 'socket (was )?found' <<<"$out"; then
+          state='in use, held from outside this system' busy=$((busy + 1))
+          untold_warnings=$((untold_warnings + 1))
+        else
+          state='free' out=${out%%$'\n'*}
+        fi
+        ;;
       3)
         # witr exits 3 when it finds a socket on the port but can't see whose
         # it is, and also, on macOS, when other users' sockets are hidden from
@@ -233,7 +244,10 @@ if [ "$list_left" = 1 ]; then
       if [ -n "${WITR_SINCE:-}" ]; then
         printf '%s' "$WITR_SINCE"
       else
-        printf '%ss' "$(($(date +%s) - SETUP_WITR_STARTED + 1))"
+        # At least 1s, in case the clock was set back since setup-witr ran.
+        local s=$(($(date +%s) - SETUP_WITR_STARTED + 1))
+        [ "$s" -ge 1 ] || s=1
+        printf '%ss' "$s"
       fi
     }
     who=${WITR_USER:-}
