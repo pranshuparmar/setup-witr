@@ -1,5 +1,5 @@
 name: Setup witr
-description: Install witr ("Why Is This Running?") on Linux, macOS and Windows runners, checked against the release's checksums.
+description: Install witr ("Why Is This Running?") on Linux, macOS and Windows runners, checked against its checksums and attestations.
 branding:
   icon: search
   color: blue
