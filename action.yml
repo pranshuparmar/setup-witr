@@ -1,8 +1,8 @@
 name: Setup witr
-description: Install witr ("Why Is This Running?") on Linux, macOS and Windows runners, checked against its checksums and attestations.
+description: Find what holds a port and what started a process in CI. Installs witr on Linux, macOS and Windows, checked by attestation.
 branding:
-  icon: search
-  color: blue
+  icon: terminal
+  color: green
 
 inputs:
   version:

@@ -1,6 +1,26 @@
+<div align="center">
+
 # setup-witr
 
-A GitHub Action that installs [witr](https://github.com/pranshuparmar/witr) ("Why Is This Running?") on Linux, macOS and Windows runners, and a companion action that reports what a job left running.
+### witr for GitHub Actions
+A GitHub Action that installs [witr](https://github.com/pranshuparmar/witr) ("Why Is This Running?") on Linux, macOS and Windows runners,<br>
+so a job can ask what holds a port and what started a process, and a companion action that puts the answers in the job summary.
+
+[![Marketplace](https://img.shields.io/github/v/release/pranshuparmar/setup-witr?label=Marketplace&style=flat-square)](https://github.com/marketplace/actions/setup-witr) [![Self-test](https://img.shields.io/github/actions/workflow/status/pranshuparmar/setup-witr/test.yml?branch=main&event=push&label=self-test&style=flat-square)](https://github.com/pranshuparmar/setup-witr/actions/workflows/test.yml) [![Runners](https://img.shields.io/badge/runners-linux%20%7C%20macos%20%7C%20windows-blue?style=flat-square)](#runners) [![FreeBSD in a VM](https://img.shields.io/badge/in%20vm-freebsd-blue?style=flat-square)](#use-witr-on-freebsd) [![witr stars](https://img.shields.io/github/stars/pranshuparmar/witr?label=witr&style=flat-square)](https://github.com/pranshuparmar/witr)
+
+🔌 [**Busy ports**](#explain-address-already-in-use-when-tests-fail) explained when tests fail &nbsp;·&nbsp; 📋 [**Job summary**](#the-report-action) of ports and what a job left running &nbsp;·&nbsp; ⚡ [**One line**](#usage) to install: `uses: pranshuparmar/setup-witr@v1`
+
+</div>
+
+---
+
+<div align="center">
+
+[**What it looks like**](#what-it-looks-like) • [**Usage**](#usage) • [**Report action**](#the-report-action) • [**Recipes**](#recipes) • [**Notes**](#notes) • [**Versions**](#versions)
+
+</div>
+
+---
 
 witr explains why a process is running: given a port, a process name, a PID, a file or a container, it names what started it and what keeps it running (a service, a container, a shell, cron, a process manager) and warns about anything unusual. In CI that answers questions like "what is already on port 5432?" or "what did this job leave behind?" in one command.
 
@@ -8,7 +28,7 @@ The setup action downloads the witr release you choose, checks it against the re
 
 ## What it looks like
 
-A job with an nginx service container on port 8080, asking witr what holds the port, without root:
+When tests fail with `EADDRINUSE: address already in use`, witr says what holds the port. In this job an nginx service container publishes port 8080, and witr explains it without root:
 
 ```yaml
     services:
@@ -18,10 +38,29 @@ A job with an nginx service container on port 8080, asking witr what holds the p
           - 8080:80
     steps:
       - uses: pranshuparmar/setup-witr@v1
-      - run: witr --port 8080 || true
+
+      - run: npm test
+
+      - name: Explain the port
+        if: failure()
+        run: witr --port 8080 || true
 ```
 
-From a run on `ubuntu-latest`:
+witr's answer, from a run on `ubuntu-latest`, shortened:
+
+```
+Target      : nginx
+
+Process     : nginx (pid 2418) {forked}
+Container   : docker: 3e7104a4444e49d0a121ce4ac273f048_nginxalpine_20b6db (id a1c82c1e7a9b)
+Image       : nginx:alpine
+Published   : 0.0.0.0:8080->80/tcp, [::]:8080->80/tcp
+
+Source      : docker (container)
+```
+
+<details>
+<summary>The whole answer</summary>
 
 ```
 Target      : nginx
@@ -45,6 +84,8 @@ Warnings    :
   • Process is running as root
   • Container has no healthcheck configured
 ```
+
+</details>
 
 ## Usage
 
@@ -108,7 +149,7 @@ steps:
       fail-on: listening
 ```
 
-The summary has:
+The report jobs in this repository's [self-test runs](https://github.com/pranshuparmar/setup-witr/actions/workflows/test.yml) show real summaries. The summary has:
 
 - **Ports:** witr's explanation of each port in `ports`: what holds it and what started that, or that it's free.
 - **Left running:** every process the runner's user started since setup-witr ran that is still running, and which of them are listening on a port (witr 0.4.0 or later). The report leaves out its own step's processes. On macOS it also leaves out the background services macOS starts for itself while the job runs, such as Spotlight's indexers: programs under `/System` or `/usr/libexec` that launchd started. On Linux it leaves out the user's D-Bus session bus, which the user's systemd starts when a program first uses it. On Windows it leaves out the services Windows starts for the user while the job runs: each `svchost.exe` that `services.exe` started, and what runs under it. Use it on self-hosted runners, where whatever a job leaves running gets in the way of the next job.
@@ -125,7 +166,7 @@ The step fails on invalid inputs, and otherwise only on what `fail-on` names. Wh
 | `left-running` | `true` | Whether to list what the job left running. Needs witr 0.4.0 or later; with an older witr the report says so and goes on. |
 | `user` | the runner's user | Whose processes count as the job's: a user name, or `all`. |
 | `since` | when setup-witr ran | Where "left running" starts from: a duration (`90m`) or a local time (`2026-12-01 10:00`). |
-| `fail-on` | | Fail the step when any of these hold, separated by spaces or commas. `left-running`: something the job started is still running. `listening`: something it started is still listening on a port. `busy`: a port in `ports` is in use. `warnings`: witr has warnings for a port in `ports`. Empty fails only on invalid inputs. |
+| `fail-on` | | Fail the step when any of these hold, separated by spaces or commas. `left-running`: something the job started is still running. `listening`: something it started is still listening on a port. `busy`: a port in `ports` is in use, or witr can't tell whether it is. `warnings`: witr has warnings for a port in `ports`, or can't tell because what holds it is hidden from witr, such as a system service on Linux without sudo. Empty fails only on invalid inputs. |
 
 ### Report outputs
 
@@ -140,9 +181,9 @@ The step fails on invalid inputs, and otherwise only on what `fail-on` names. Wh
 
 These use bash, the default shell on Linux and macOS runners. On Windows add `shell: bash` to the step, or set it for the whole job with `defaults.run.shell: bash`.
 
-### Explain a busy port when a step fails
+### Explain "address already in use" when tests fail
 
-When tests fail with "address already in use", ask witr who holds the port. The step runs only if an earlier one failed:
+When tests fail with "address already in use" (`EADDRINUSE`), ask witr who holds the port. The step runs only if an earlier one failed:
 
 ```yaml
   - uses: pranshuparmar/setup-witr@v1
@@ -170,9 +211,9 @@ When tests fail with "address already in use", ask witr who holds the port. The 
 
 The [report](#the-report-action) does the same for every port in `ports`.
 
-### Stop early when a port is already taken
+### Stop early when a port is already in use
 
-On a self-hosted runner, a server left over from an earlier job can hold the port the tests need. Check at the start of the job, so it fails at once with witr's explanation of what holds the port, instead of partway through the tests:
+On a self-hosted runner, a server left over from an earlier job can hold the port the tests need, so they fail with "address already in use", or Docker with "port is already allocated" when it publishes a container's port. Check at the start of the job, so it fails at once with witr's explanation of what holds the port, instead of partway through the tests:
 
 ```yaml
   - uses: pranshuparmar/setup-witr@v1
@@ -312,7 +353,3 @@ To pin this action itself exactly, use a commit SHA instead of `@v1`.
 ## Versions
 
 `@v1` follows the latest 1.x release of this action, for both `setup-witr` and `setup-witr/report`. `@v1.0.0` or a commit SHA pins it. The action's version and witr's version are separate: `version:` chooses witr's.
-
-## License
-
-[Apache-2.0](LICENSE), like witr.
