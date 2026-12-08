@@ -1,0 +1,12 @@
+# Keeps the actions the self-test workflow uses up to date, in one weekly
+# pull request. The versions in the README's examples are updated by hand.
+version: 2
+updates:
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    groups:
+      actions:
+        patterns:
+          - "*"
