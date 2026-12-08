@@ -4,13 +4,20 @@
 
 ### witr for GitHub Actions
 A GitHub Action that installs [witr](https://github.com/pranshuparmar/witr) ("Why Is This Running?") on Linux, macOS and Windows runners,<br>
-so a job can ask what holds a port and what started a process, and a companion action that puts the answers in the job summary.
+so a job can ask what holds a port and what started a process,<br>
+and a companion action that puts the answers in the job summary.
 
-[![Marketplace](https://img.shields.io/github/v/release/pranshuparmar/setup-witr?label=Marketplace&style=flat-square)](https://github.com/marketplace/actions/setup-witr) [![Self-test](https://img.shields.io/github/actions/workflow/status/pranshuparmar/setup-witr/test.yml?branch=main&event=push&label=self-test&style=flat-square)](https://github.com/pranshuparmar/setup-witr/actions/workflows/test.yml) [![Runners](https://img.shields.io/badge/runners-linux%20%7C%20macos%20%7C%20windows-blue?style=flat-square)](#runners) [![FreeBSD in a VM](https://img.shields.io/badge/in%20vm-freebsd-blue?style=flat-square)](#use-witr-on-freebsd) [![witr stars](https://img.shields.io/github/stars/pranshuparmar/witr?label=witr&style=flat-square)](https://github.com/pranshuparmar/witr)
+[![Marketplace](https://img.shields.io/github/v/release/pranshuparmar/setup-witr?label=Marketplace&style=flat-square)](https://github.com/marketplace/actions/setup-witr) [![Self-test](https://img.shields.io/github/actions/workflow/status/pranshuparmar/setup-witr/test.yml?branch=main&event=push&label=self-test&style=flat-square)](https://github.com/pranshuparmar/setup-witr/actions/workflows/test.yml) [![Runners](https://img.shields.io/badge/runners-linux%20%7C%20macos%20%7C%20windows-blue?style=flat-square)](#runners) [![FreeBSD in a VM](https://img.shields.io/badge/in%20vm-freebsd-blue?style=flat-square)](#use-witr-on-freebsd) [![witr stars](https://img.shields.io/github/stars/pranshuparmar/witr?label=witr%20stars&style=flat-square)](https://github.com/pranshuparmar/witr)
 
-🔌 [**Busy ports**](#explain-address-already-in-use-when-tests-fail) explained when tests fail &nbsp;·&nbsp; 📋 [**Job summary**](#the-report-action) of ports and what a job left running &nbsp;·&nbsp; ⚡ [**One line**](#usage) to install
+<table align="center">
+<tr>
+<td align="center"><b>🔌 Busy ports explained</b><br><code>witr --port 8080</code><br><sub><a href="#explain-address-already-in-use-when-tests-fail">"address already in use" →</a></sub></td>
+<td align="center"><b>📋 Report in the job summary</b><br><code>ports: 5432 6379</code><br><sub><a href="#the-report-action">The report action →</a></sub></td>
+<td align="center"><b>⚡ One line to install</b><br><code>uses: pranshuparmar/setup-witr@v1</code><br><sub><a href="#usage">Usage →</a></sub></td>
+</tr>
+</table>
 
-<img width="2464" height="1160" alt="setup-witr-readme-hero" src="https://github.com/user-attachments/assets/42d8aae1-905b-411d-b6ac-3e760f8dd506" />
+<img width="2464" alt="setup-witr, why is this running? in your CI. A workflow with an nginx service container on port 8080: npm test fails with EADDRINUSE, address already in use, and the step witr --port 8080 || true names the nginx container that holds the port" src="https://github.com/user-attachments/assets/42d8aae1-905b-411d-b6ac-3e760f8dd506" />
 
 </div>
 
@@ -354,4 +361,4 @@ To pin this action itself exactly, use a commit SHA instead of `@v1`.
 
 ## Versions
 
-`@v1` follows the latest 1.x release of this action, for both `setup-witr` and `setup-witr/report`. `@v1.0.0` or a commit SHA pins it. The action's version and witr's version are separate: `version:` chooses witr's.
+`@v1` follows the latest 1.x release of this action, for both `setup-witr` and `setup-witr/report`. `@v1.1.0` or a commit SHA pins it. The action's version and witr's version are separate: `version:` chooses witr's.
