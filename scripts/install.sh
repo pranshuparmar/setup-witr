@@ -76,7 +76,7 @@ esac
 case ${RUNNER_ARCH:-} in
   X64) arch=amd64 ;;
   ARM64) arch=arm64 ;;
-  *) fail "unsupported runner architecture '${RUNNER_ARCH:-}': witr's releases cover 64-bit runners (X64 and ARM64)" ;;
+  *) fail "unsupported runner architecture '${RUNNER_ARCH:-}': setup-witr runs on 64-bit runners (X64 and ARM64)" ;;
 esac
 
 cache=${RUNNER_TOOL_CACHE:-$(temp_dir)}

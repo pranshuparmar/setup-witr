@@ -482,8 +482,9 @@ jobs:
             echo "$out" | grep -q nc || { echo "::error::witr --port 8775 didn't name the nc listener"; exit 1; }
 
   # The whole report, with the list of what a job left running (witr all,
-  # from 0.4.0): with witr's latest release, and with its staging branch to
-  # catch witr changes before they're released.
+  # from 0.4.0): with witr's latest release, with 0.4.0, the oldest one it
+  # works with, and with witr's staging branch to catch witr changes before
+  # they're released.
   report:
     name: report with witr ${{ matrix.witr }} / ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
@@ -491,13 +492,15 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
-        witr: [release, staging]
+        witr: [release, '0.4.0', staging]
     steps:
       - uses: actions/checkout@v7
 
-      # Installs the latest release and records when the job's own work starts.
+      # Installs the latest release, or 0.4.0, and records when the job's own
+      # work starts.
       - uses: ./
         with:
+          version: ${{ matrix.witr == '0.4.0' && '0.4.0' || 'latest' }}
           attestation: required
 
       - if: matrix.witr == 'staging'

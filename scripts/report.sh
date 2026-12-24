@@ -212,7 +212,15 @@ if [ -n "$ports" ]; then
           state='in use, held from outside this system' busy=$((busy + 1))
           untold_warnings=$((untold_warnings + 1))
         else
-          state='free' out=${out%%$'\n'*}
+          out=${out%%$'\n'*}
+          # From 0.5.0, witr says when a closed connection still holds the
+          # port (such as in TIME_WAIT). No process uses it, so it isn't
+          # counted as in use, but until the connection is over a server may
+          # fail to bind it.
+          case $out in
+            *"closed connection still holds it"*) state='not in use, but a closed connection still holds it' ;;
+            *) state='free' ;;
+          esac
         fi
         ;;
       3)

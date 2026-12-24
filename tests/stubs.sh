@@ -196,6 +196,9 @@ port 7005 'Error: internal error' 5
 port 7006 'Target      : nginx' 1
 port 7007 'No process is listening on port 7007' 2
 port 7008 'Error: socket found but owning process not detected (no process on this system holds it)' 2
+port 7009 'no process listening on port 7009; a closed connection still holds it (TIME_WAIT)
+
+No matching process or service found. Please check your query or try a different name/port/PID.' 2
 
 run "a socket witr found but whose owner it can't see" 1 report.sh WITR_PORTS='7001 7002' WITR_LEFT_RUNNING=false WITR_FAIL_ON=busy
 output_is busy 2
@@ -213,6 +216,16 @@ run 'a socket held from outside this system, with fail-on busy' 1 report.sh WITR
 output_is busy 1
 log_has '== Port 7007: free'
 log_has '== Port 7008: in use, held from outside this system'
+
+# Exit 2 for a port only a closed connection still holds: neither free nor
+# in use.
+run 'a port a closed connection still holds, with fail-on busy' 0 report.sh WITR_PORTS='7007 7009' WITR_LEFT_RUNNING=false WITR_FAIL_ON=busy
+output_is busy 0
+log_has '== Port 7007: free'
+log_has '== Port 7009: not in use, but a closed connection still holds it'
+log_has 'no process listening on port 7009; .* \(TIME_WAIT\)$'
+log_lacks 'No matching process'
+summary_has '#### Port 7009: not in use, but a closed connection still holds it'
 
 # What can't be found out fails when fail-on needs it.
 run "macOS hiding other users' sockets, with fail-on busy" 1 report.sh WITR_PORTS='7003 7007' WITR_LEFT_RUNNING=false WITR_FAIL_ON=busy
@@ -458,6 +471,10 @@ attestations 404
 run 'installing 0.3.9, from before witr signed its releases' 0 install.sh WITR_VERSION=v0.3.9
 output_is version 0.3.9
 log_has 'has no build attestations; checked against SHA256SUMS only'
+
+run 'a 32-bit runner' 1 install.sh WITR_VERSION=0.3.9 RUNNER_ARCH=ARM
+log_has "unsupported runner architecture 'ARM': setup-witr runs on 64-bit runners \(X64 and ARM64\)"
+[ ! -s "$work/path" ] || bad 'an unsupported runner still got witr on PATH'
 
 # --- Installing on Windows: unpacking the zip ---
 
