@@ -60,8 +60,8 @@ witr's answer, from a run on `ubuntu-latest`, shortened:
 ```
 Target      : nginx
 
-Process     : nginx (pid 2418) {forked}
-Container   : docker: 3e7104a4444e49d0a121ce4ac273f048_nginxalpine_20b6db (id a1c82c1e7a9b)
+Process     : nginx (pid 2171)
+Container   : docker: b41469bb4562432389a20e6b1ebe151b_nginxalpine_da7b18 (id 538b5bc27abd)
 Image       : nginx:alpine
 Published   : 0.0.0.0:8080->80/tcp, [::]:8080->80/tcp
 
@@ -74,24 +74,22 @@ Source      : docker (container)
 ```
 Target      : nginx
 
-Process     : nginx (pid 2418) {forked}
+Process     : nginx (pid 2171)
 User        : root
 Security    : AppArmor docker-default (enforce)
-Container   : docker: 3e7104a4444e49d0a121ce4ac273f048_nginxalpine_20b6db (id a1c82c1e7a9b)
+Container   : docker: b41469bb4562432389a20e6b1ebe151b_nginxalpine_da7b18 (id 538b5bc27abd)
 Image       : nginx:alpine
 Published   : 0.0.0.0:8080->80/tcp, [::]:8080->80/tcp
 Command     : nginx: master process nginx -g daemon off;
-Started     : just now (Sun 2026-12-06 04:52:55 +00:00)
+Started     : just now (Thu 2026-12-24 14:15:15 +00:00)
 
 Why It Exists :
-  systemd (pid 1) → ? (original parent exited) → containerd-shim-runc-v2 (pid 2394) → nginx (pid 2418)
+  systemd (pid 1) → ? (original parent exited) → containerd-shim-runc-v2 (pid 2147) → nginx (pid 2171)
 
 Source      : docker (container)
-Logs        : docker logs 3e7104a4444e49d0a121ce4ac273f048_nginxalpine_20b6db
+Logs        : docker logs b41469bb4562432389a20e6b1ebe151b_nginxalpine_da7b18
 
-Warnings    :
-  • Process is running as root
-  • Container has no healthcheck configured
+Notes       : running as root, no container healthcheck
 ```
 
 </details>
