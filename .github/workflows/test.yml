@@ -213,7 +213,7 @@ jobs:
 
           # gh's checksums file has only a release attestation (from an
           # immutable release), which isn't build provenance. witr's releases
-          # aren't immutable, so gh's stands in.
+          # are immutable only from 0.5.0 on, so gh's stands in.
           file=$tmp/gh_checksums.txt
           curl -fsSL -o "$file" https://github.com/cli/cli/releases/download/v2.106.0/gh_2.106.0_checksums.txt
           expect_fail 'has no build attestations' \

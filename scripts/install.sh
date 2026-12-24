@@ -6,7 +6,7 @@
 # never with sudo, and changes nothing else on the machine.
 #
 # Inputs come from the environment:
-#   WITR_VERSION      a release such as 0.4.0 or v0.4.0, or latest (the default)
+#   WITR_VERSION      a release such as 0.5.0 or v0.5.0, or latest (the default)
 #   WITR_ATTESTATION  auto, required or skip (see attest.sh)
 #   WITR_TOKEN        for the GitHub API, sent only to github.com
 set -euo pipefail
@@ -52,7 +52,7 @@ find_latest() {
       */releases/tag/*) tag=${url##*/} ;;
     esac
   fi
-  [ -n "$tag" ] || fail "couldn't look up witr's latest release; set the version input to a release such as 0.4.0"
+  [ -n "$tag" ] || fail "couldn't look up witr's latest release; set the version input to a release such as 0.5.0"
 }
 
 if [ -z "${GITHUB_PATH:-}" ] || [ -z "${GITHUB_OUTPUT:-}" ]; then
@@ -94,7 +94,7 @@ else
   version=${requested#[vV]}
 fi
 if ! [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
-  fail "invalid version '$requested': use a release such as 0.4.0 or v0.4.0, or latest"
+  fail "invalid version '$requested': use a release such as 0.5.0 or v0.5.0, or latest"
 fi
 tag=v$version
 case $(lower "${WITR_ATTESTATION:-auto}") in

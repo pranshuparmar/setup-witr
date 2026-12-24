@@ -17,7 +17,7 @@
 #   --workflow <path>  the workflow in the repository that must have signed
 #                      the file, such as .github/workflows/release.yml
 #   --ref <ref>        the git ref that workflow must have run for, such as
-#                      refs/tags/v0.4.0
+#                      refs/tags/v0.5.0
 #
 # Environment:
 #   WITR_ATTESTATION  auto (the default), required or skip. auto checks when
@@ -108,8 +108,9 @@ if ! attested; then
     echo "$what has no build attestations; checked against SHA256SUMS only"
     exit 0
   fi
-  # A release that came out minutes ago may still be being signed: its
-  # attestations are added just after it's published.
+  # A release that came out minutes ago may still be being signed. witr's
+  # are signed before they're published from 0.5.0 on; 0.4.0 was signed just
+  # after.
   window=${SETUP_WITR_SIGNING_WINDOW:-600}
   poll=${SETUP_WITR_SIGNING_POLL:-20}
   at=$(published)

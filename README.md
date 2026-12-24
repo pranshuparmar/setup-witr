@@ -109,7 +109,7 @@ To pin a release:
 ```yaml
   - uses: pranshuparmar/setup-witr@v1
     with:
-      version: 0.4.0
+      version: 0.5.0
 ```
 
 Make it the job's first step if you'll use the [report](#the-report-action): the report counts what the job started from when setup-witr ran.
@@ -118,7 +118,7 @@ Make it the job's first step if you'll use the [report](#the-report-action): the
 
 | Input | Default | Description |
 |---|---|---|
-| `version` | `latest` | The witr release to install: `0.4.0`, `v0.4.0` or `latest`. |
+| `version` | `latest` | The witr release to install: `0.5.0`, `v0.5.0` or `latest`. |
 | `attestation` | `auto` | Whether to check the download against the release's [build attestations](#checksums-and-attestations). `auto` checks witr 0.4.0 and later, whose releases are signed, and fails when the check does; older releases are checked against `SHA256SUMS` only. `required` fails unless the check passes, older releases included. `skip` doesn't check. |
 | `token` | `${{ github.token }}` | Used for the GitHub API: looking up the latest release and its attestations, which the API limits for anonymous calls. It's sent only to github.com, and only from workflows on github.com. |
 
@@ -126,7 +126,7 @@ Make it the job's first step if you'll use the [report](#the-report-action): the
 
 | Output | Description |
 |---|---|
-| `version` | The installed version as witr reports it, without the `v` (such as `0.4.0`). |
+| `version` | The installed version as witr reports it, without the `v` (such as `0.5.0`). |
 | `path` | The folder that holds the `witr` binary. It's already on `PATH` for later steps. |
 
 ### Runners
@@ -160,7 +160,7 @@ steps:
 
 The report jobs in this repository's [self-test runs](https://github.com/pranshuparmar/setup-witr/actions/workflows/test.yml) show real summaries. The summary has:
 
-- **Ports:** witr's explanation of each port in `ports`: what holds it and what started that, or that it's free.
+- **Ports:** witr's explanation of each port in `ports`: what holds it and what started that, or that it's free. With witr 0.5.0 or later it also says when only a closed connection still holds the port (such as in `TIME_WAIT`); that isn't counted as in use, but a server may fail to bind the port until the connection is over.
 - **Left running:** every process the runner's user started since setup-witr ran that is still running, and which of them are listening on a port (witr 0.4.0 or later). The report leaves out its own step's processes. On macOS it also leaves out the background services macOS starts for itself while the job runs, such as Spotlight's indexers: programs under `/System` or `/usr/libexec` that launchd started. On Linux it leaves out the user's D-Bus session bus, which the user's systemd starts when a program first uses it. On Windows it leaves out what Windows starts for the user while the job runs: each `svchost.exe` that `services.exe` started, with what runs under it, and programs from the Windows folder, such as `rundll32.exe`, that any such `svchost.exe` starts. A job's own program started that way, such as a scheduled task's, still counts. It also leaves out what an `explorer.exe` that was already running starts, with what runs under it, such as apps set to start at login; that includes a program the job itself opens through Explorer. Use it on self-hosted runners, where whatever a job leaves running gets in the way of the next job.
 
 It only reads: it never stops anything and never runs witr with sudo.
@@ -308,7 +308,7 @@ GitHub has no FreeBSD runners, so FreeBSD jobs run in a virtual machine on a Lin
             witr --port 5432 || true
 ```
 
-To pin a release, change `releases/latest/download` to `releases/download/v0.4.0`. The script runs as root in the VM, so witr sees every process without sudo. The download is checked against `SHA256SUMS` only, not against [attestations](#checksums-and-attestations).
+To pin a release, change `releases/latest/download` to `releases/download/v0.5.0`. The script runs as root in the VM, so witr sees every process without sudo. The download is checked against `SHA256SUMS` only, not against [attestations](#checksums-and-attestations).
 
 ## Notes
 
@@ -339,7 +339,7 @@ In a job that runs inside a container (`container:`), witr runs in that containe
 
 ### Service containers
 
-A port published by a service container is held on the runner by Docker's `docker-proxy`, which runs as root. witr explains it as the container behind it, with or without sudo: the container's name, image, published ports and main process. Without root that takes the `docker` command, which the runner's user can use on GitHub's runners; sudo adds details such as the working directory. Most service images run as root and have no healthcheck, and witr warns about both, so expect exit code 1, and expect `fail-on: warnings` to fail on them.
+A port published by a service container is held on the runner by Docker's `docker-proxy`, which runs as root. witr explains it as the container behind it, with or without sudo: the container's name, image, published ports and main process. Without root that takes the `docker` command, which the runner's user can use on GitHub's runners; sudo adds details such as the working directory. Most service images run as root and have no healthcheck. From 0.5.0 on, witr lists both as notes, which don't change its exit code. witr 0.4.0 and earlier warn about them, so there expect exit code 1, and expect `fail-on: warnings` to fail.
 
 ### macOS
 
@@ -355,7 +355,7 @@ Build attestations close that gap: GitHub's signed record that a file was built 
 
 Only build provenance counts. The release attestations GitHub adds to immutable releases only show that a file hasn't changed since it was published, not who built it. Releases before 0.4.0, including 0.3.4, have no build attestations and are checked against `SHA256SUMS` only; `attestation: required` refuses them.
 
-witr's release workflow adds the attestations just after it publishes a release. When a release came out in the last 10 minutes and its attestations aren't there yet, the setup action waits for them, looking again every 20 seconds, and fails if they still aren't there after that (for example when signing failed and has to be re-run). Pin `version` to a release that's already out to avoid the wait.
+From 0.5.0 on, witr's release workflow signs a release's files before it publishes the release, so one you can download already has its attestations. If a release that came out in the last 10 minutes has none all the same, the setup action looks again every 20 seconds until those 10 minutes are up, and then fails.
 
 To pin this action itself exactly, use a commit SHA instead of `@v1`.
 
