@@ -118,6 +118,16 @@ service_children() {
       m = substr(s, RSTART, RLENGTH); sub(/.*\(pid /, "", m); sub(/\).*/, "", m); print m
     } }' | sort -u
 }
+# "<explorer's PID> <PID>" for each process Windows Explorer (explorer.exe)
+# started directly. Program names can have spaces in them.
+explorer_children() {
+  awk '{ n = split($0, link, " → ")
+    if (n > 1 && tolower(link[n - 1]) ~ /^explorer\.exe \(pid [0-9]+\)$/ && match(link[n], /\(pid [0-9]+\)[[:space:]]*$/)) {
+      parent = link[n - 1]; sub(/.*\(pid /, "", parent); sub(/\).*/, "", parent)
+      child = substr(link[n], RSTART + 5); sub(/\).*/, "", child)
+      print parent, child
+    } }' | sort -u
+}
 # windows_program <pid>: the program a Windows process runs, such as
 # C:\Windows\System32\rundll32.exe, from Git Bash's list of Windows
 # processes; nothing once it has exited.
@@ -361,6 +371,22 @@ if [ "$list_left" = 1 ]; then
           fi
         done
       fi
+      # Windows Explorer starts the apps set to start at login, which can
+      # still be going on when a job begins (GitHub's Windows images have
+      # Service Fabric's tray app), and what someone at a self-hosted runner
+      # opens. None of it is the job's, unless the job started that
+      # explorer.exe, which is then listed itself. A runner opened from the
+      # desktop is under explorer.exe as well: its own processes are never
+      # skipped here, since what the job left running can be under them.
+      opened=0
+      if [ "${RUNNER_OS:-}" = Windows ]; then
+        while read -r parent p; do
+          [ -n "$p" ] || continue
+          case $listed in *" $parent "*) continue ;; esac
+          case "$skip$runner" in *" $p "*) continue ;; esac
+          skip="$skip$p " opened=$((opened + 1))
+        done <<<"$(printf '%s\n' "$all" | explorer_children)"
+      fi
       theirs() {
         awk -v skip="$skip" -v runner="$runner" '{
           s = $0; keep = 1; last = ""
@@ -414,6 +440,11 @@ if [ "$list_left" = 1 ]; then
       fi
       if [ "$services" -gt 0 ]; then
         note="Left out: $(processes "$services") Windows started for itself (services that Windows' service manager, services.exe, runs in svchost.exe for the user, and programs from the Windows folder that those start, such as rundll32.exe)."
+        echo "== $note"
+        md "$note" ""
+      fi
+      if [ "$opened" -gt 0 ]; then
+        note="Left out: $(processes "$opened") Windows Explorer started (explorer.exe, already running before then: apps set to start at login, or opened from the desktop)."
         echo "== $note"
         md "$note" ""
       fi

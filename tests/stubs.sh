@@ -540,6 +540,48 @@ log_has 'mytask\.exe \(pid 9400\)'
 log_has 'programs from the Windows folder that those start'
 log_lacks 'rundll32\.exe \(pid|conhost|taskhostw'
 
+# --- The report on Windows: what Windows Explorer starts ---
+
+# An explorer.exe that was already running starts apps set to start at login,
+# one with a space in its name and a helper under it. An explorer.exe the job
+# started counts, with what it runs, and so does what a program whose name
+# only ends in explorer.exe starts.
+cat >"$work/witr/all.out" <<'EOF'
+? (parent pid 2944 exited) → bash.exe (pid 10228) → python.exe (pid 10140)
+? (parent pid 2944 exited) → bash.exe (pid 10228)
+explorer.exe (pid 768) → ServiceFabricLocalClusterManager.exe (pid 6248)
+? (parent pid 700 exited) → Explorer.EXE (pid 768) → Tray App.exe (pid 6300)
+? (parent pid 700 exited) → Explorer.EXE (pid 768) → Tray App.exe (pid 6300) → helper.exe (pid 6310)
+? (parent pid 2944 exited) → explorer.exe (pid 9600)
+? (parent pid 2944 exited) → explorer.exe (pid 9600) → viewer.exe (pid 9610)
+myexplorer.exe (pid 50) → worker.exe (pid 9700)
+EOF
+explorer=(RUNNER_OS=Windows "PATH=$work/winbin:$work/bin:$PATH" 'STUB_WINDIR=C:\Windows' WITR_FAIL_ON=left-running)
+run 'programs Windows Explorer starts' 1 report.sh "${explorer[@]}"
+output_is left-running 5
+log_has 'Left out: 2 processes Windows Explorer started'
+log_has 'explorer\.exe \(pid 9600\) → viewer\.exe \(pid 9610\)'
+log_has 'worker\.exe \(pid 9700\)'
+log_lacks 'ServiceFabric|Tray App|helper\.exe'
+
+# A runner started from the desktop is under explorer.exe itself. With a
+# since from before it started, its own processes are listed and left out,
+# but what the job left running under them still counts.
+echo 'explorer.exe (pid 768) → cmd.exe (pid 20) → Runner.Listener.exe (pid 21) → Runner.Worker.exe (pid 22) → bash.exe (pid SELF)' >"$work/witr/pid-chain"
+cat >"$work/witr/all.out" <<'EOF'
+explorer.exe (pid 768) → cmd.exe (pid 20)
+explorer.exe (pid 768) → cmd.exe (pid 20) → Runner.Listener.exe (pid 21)
+explorer.exe (pid 768) → cmd.exe (pid 20) → Runner.Listener.exe (pid 21) → Runner.Worker.exe (pid 22)
+explorer.exe (pid 768) → cmd.exe (pid 20) → Runner.Listener.exe (pid 21) → Runner.Worker.exe (pid 22) → node.exe (pid 40)
+explorer.exe (pid 768) → ServiceFabricLocalClusterManager.exe (pid 6248)
+EOF
+run 'a runner started from the Windows desktop' 1 report.sh "${explorer[@]}" WITR_SINCE=30m
+output_is left-running 1
+log_has 'Left out: 1 process Windows Explorer started'
+log_has 'node\.exe \(pid 40\)'
+log_lacks 'ServiceFabric|Runner\.Worker\.exe \(pid 22\)$'
+rm "$work/witr/pid-chain"
+
 echo
 if [ "$failures" -gt 0 ]; then
   echo "$failures checks failed"
