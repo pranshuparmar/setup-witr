@@ -407,11 +407,29 @@ run 'an attested release, two hours old, with no attestations for the file' 1 at
 log_has 'has no build attestations, but its release should have them'
 log_lacks 'Looking again'
 
+# Stand-ins for the clock: the first sleep returns at once, and from then on
+# it's an hour later. With real seconds, a slow runner could use the window up
+# before the first look.
+mkdir -p "$work/clockbin"
+printf '#!/usr/bin/env bash\nreal=%q\n' "$(command -v date)" >"$work/clockbin/date"
+cat >>"$work/clockbin/date" <<'EOF'
+if [ "$*" = +%s ] && [ -f "$STUB_WEB/slept" ]; then
+  echo $(($("$real" +%s) + 3600))
+else
+  exec "$real" "$@"
+fi
+EOF
+cat >"$work/clockbin/sleep" <<'EOF'
+#!/usr/bin/env bash
+echo "$1" >>"$STUB_WEB/slept"
+EOF
+chmod +x "$work/clockbin/date" "$work/clockbin/sleep"
 iso $(($(now) - 2)) >"$work/web/published_at"
-run 'an attested release still unsigned when the wait runs out' 1 attest.sh \
-  SETUP_WITR_SIGNING_WINDOW=4 SETUP_WITR_SIGNING_POLL=1 -- --expected --tag v9.9.9 "$file" owner/repo 'the download'
-log_has 'Looking again'
+run 'an attested release still unsigned when the wait runs out' 1 attest.sh "PATH=$work/clockbin:$work/bin:$PATH" \
+  SETUP_WITR_SIGNING_WINDOW=600 SETUP_WITR_SIGNING_POLL=20 -- --expected --tag v9.9.9 "$file" owner/repo 'the download'
+log_has 'Looking again in 20 seconds'
 log_has 'has no build attestations, but its release should have them'
+[ "$(cat "$work/web/slept" 2>/dev/null)" = 20 ] || bad "it didn't wait 20 seconds once: $(tr '\n' ' ' <"$work/web/slept")"
 
 run 'an older release without attestations, auto' 0 attest.sh -- "$file" owner/repo 'the download'
 log_has 'checked against SHA256SUMS only'
