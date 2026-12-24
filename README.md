@@ -17,7 +17,7 @@ and a companion action that puts the answers in the job summary.
 </tr>
 </table>
 
-<img width="2464" alt="setup-witr, why is this running? in your CI. A workflow with an nginx service container on port 8080: npm test fails with EADDRINUSE, address already in use, and the step witr --port 8080 || true names the nginx container that holds the port" src="https://github.com/user-attachments/assets/42d8aae1-905b-411d-b6ac-3e760f8dd506" />
+<img width="2464" alt="setup-witr, why is this running? in your CI. A workflow with an nginx service container on port 8080: npm test fails with EADDRINUSE, address already in use, and the step witr --port 8080 || true names the nginx container that holds the port" src="https://github.com/user-attachments/assets/27d9498b-c47e-4352-bd7a-05d1b5d8998d" />
 
 </div>
 
